@@ -26,6 +26,7 @@
 #include "atomic_v2/backend.h"
 #include "network.h"
 #include "nnue_accumulator.h"
+#include "sfnn_v20/network.h"
 
 namespace Stockfish::Eval::NNUE {
 
@@ -40,9 +41,10 @@ using AccumulatorState  = ::Stockfish::Eval::NNUE::AccumulatorState;
 
 enum class NetworkBackend : u8 {
     LegacyAtomicV1,
-    AtomicNNUEV2
+    AtomicNNUEV2,
+    AtomicSFNNv20
 };
-inline constexpr usize NetworkBackendCount = 2;
+inline constexpr usize NetworkBackendCount = 3;
 
 [[nodiscard]] constexpr std::string_view backend_name(NetworkBackend backend) noexcept {
     switch (backend)
@@ -51,6 +53,8 @@ inline constexpr usize NetworkBackendCount = 2;
         return "Legacy Atomic V1";
     case NetworkBackend::AtomicNNUEV2 :
         return "AtomicNNUEV2";
+    case NetworkBackend::AtomicSFNNv20 :
+        return "Atomic SFNNv20";
     }
     return "Unknown Atomic NNUE backend";
 }
@@ -100,6 +104,7 @@ class AnyNetwork {
     union Storage {
         LegacyAtomicV1::Network legacy;
         AtomicV2::Network       atomicV2;
+        SFNNv20::Network        sfnnV20;
 
         Storage() :
             legacy() {}
@@ -110,6 +115,7 @@ class AnyNetwork {
 
     void activate_legacy() noexcept;
     void activate_v2() noexcept;
+    void activate_sfnn_v20() noexcept;
 
     friend class AnyAccumulator;
 };
@@ -136,6 +142,9 @@ class AnyAccumulator {
         case NetworkBackend::AtomicNNUEV2 :
             storage_.atomicV2.stack.reset();
             return;
+        case NetworkBackend::AtomicSFNNv20 :
+            storage_.sfnnV20.stack.reset();
+            return;
         }
         assert(false);
     }
@@ -147,6 +156,8 @@ class AnyAccumulator {
             return storage_.legacy.stack.push();
         case NetworkBackend::AtomicNNUEV2 :
             return storage_.atomicV2.stack.push();
+        case NetworkBackend::AtomicSFNNv20 :
+            return storage_.sfnnV20.stack.push();
         }
         assert(false);
         return storage_.legacy.stack.push();
@@ -160,6 +171,9 @@ class AnyAccumulator {
             return;
         case NetworkBackend::AtomicNNUEV2 :
             storage_.atomicV2.stack.pop();
+            return;
+        case NetworkBackend::AtomicSFNNv20 :
+            storage_.sfnnV20.stack.pop();
             return;
         }
         assert(false);
@@ -183,6 +197,10 @@ class AnyAccumulator {
             storage_.atomicV2.stack.reset();
             storage_.atomicV2.caches.clear(network.storage_.atomicV2);
             return;
+        case NetworkBackend::AtomicSFNNv20 :
+            storage_.sfnnV20.stack.reset();
+            storage_.sfnnV20.caches.clear(network.storage_.sfnnV20);
+            return;
         }
         assert(false);
     }
@@ -198,6 +216,11 @@ class AnyAccumulator {
     [[nodiscard]] const AtomicV2::AccumulatorState& v2_latest() const noexcept {
         assert(backend_ == NetworkBackend::AtomicNNUEV2);
         return storage_.atomicV2.stack.latest();
+    }
+
+    [[nodiscard]] const SFNNv20::AccumulatorState& sfnn_v20_latest() const noexcept {
+        assert(backend_ == NetworkBackend::AtomicSFNNv20);
+        return storage_.sfnnV20.stack.latest();
     }
 
    private:
@@ -222,9 +245,20 @@ class AnyAccumulator {
         AtomicV2::AccumulatorStack  stack;
     };
 
+    struct SFNNv20State {
+        explicit SFNNv20State(const SFNNv20::Network& network) :
+            caches(network) {
+            stack.reset();
+        }
+
+        SFNNv20::AccumulatorCaches caches;
+        SFNNv20::AccumulatorStack  stack;
+    };
+
     union Storage {
         LegacyState   legacy;
         AtomicV2State atomicV2;
+        SFNNv20State  sfnnV20;
 
         Storage() {}
         ~Storage() {}
@@ -242,6 +276,9 @@ class AnyAccumulator {
         case NetworkBackend::AtomicNNUEV2 :
             ::new (static_cast<void*>(&storage_.atomicV2)) AtomicV2State(network.storage_.atomicV2);
             return;
+        case NetworkBackend::AtomicSFNNv20 :
+            ::new (static_cast<void*>(&storage_.sfnnV20)) SFNNv20State(network.storage_.sfnnV20);
+            return;
         }
         assert(false);
     }
@@ -254,6 +291,9 @@ class AnyAccumulator {
             return;
         case NetworkBackend::AtomicNNUEV2 :
             storage_.atomicV2.~AtomicV2State();
+            return;
+        case NetworkBackend::AtomicSFNNv20 :
+            storage_.sfnnV20.~SFNNv20State();
             return;
         }
         assert(false);
@@ -272,6 +312,9 @@ inline NetworkOutput AnyNetwork::evaluate(const Position& pos, AnyAccumulator& a
     case NetworkBackend::AtomicNNUEV2 :
         return storage_.atomicV2.evaluate(pos, accumulator.storage_.atomicV2.stack,
                                           accumulator.storage_.atomicV2.caches);
+    case NetworkBackend::AtomicSFNNv20 :
+        return storage_.sfnnV20.evaluate(pos, accumulator.storage_.sfnnV20.stack,
+                                          accumulator.storage_.sfnnV20.caches);
     }
     assert(false);
     return {};
@@ -288,6 +331,9 @@ inline RawNetworkOutput AnyNetwork::evaluate_raw(const Position& pos,
     case NetworkBackend::AtomicNNUEV2 :
         return storage_.atomicV2.evaluate_raw(pos, accumulator.storage_.atomicV2.stack,
                                               accumulator.storage_.atomicV2.caches);
+    case NetworkBackend::AtomicSFNNv20 :
+        return storage_.sfnnV20.evaluate_raw(pos, accumulator.storage_.sfnnV20.stack,
+                                              accumulator.storage_.sfnnV20.caches);
     }
     assert(false);
     return {};
@@ -304,18 +350,22 @@ inline NnueEvalTrace AnyNetwork::trace_evaluate(const Position& pos,
     case NetworkBackend::AtomicNNUEV2 :
         return storage_.atomicV2.trace_evaluate(pos, accumulator.storage_.atomicV2.stack,
                                                 accumulator.storage_.atomicV2.caches);
+    case NetworkBackend::AtomicSFNNv20 :
+        return storage_.sfnnV20.trace_evaluate(pos, accumulator.storage_.sfnnV20.stack,
+                                                accumulator.storage_.sfnnV20.caches);
     }
     assert(false);
     return {};
 }
 
-static_assert(NetworkBackendCount == 2);
+static_assert(NetworkBackendCount == 3);
 static_assert(std::is_trivially_copyable_v<AnyNetwork>);
 static_assert(std::is_trivially_copy_constructible_v<AnyNetwork>);
 static_assert(std::is_trivially_move_constructible_v<AnyNetwork>);
 static_assert(std::is_trivially_destructible_v<AnyNetwork>);
 static_assert(sizeof(AnyNetwork) >= sizeof(LegacyAtomicV1::Network));
 static_assert(sizeof(AnyNetwork) >= sizeof(AtomicV2::Network));
+static_assert(sizeof(AnyNetwork) >= sizeof(SFNNv20::Network));
 
 }  // namespace Stockfish::Eval::NNUE
 

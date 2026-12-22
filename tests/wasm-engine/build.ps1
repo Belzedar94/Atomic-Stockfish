@@ -62,6 +62,8 @@ $relativeSources = @(
     'nnue/network.cpp',
     'nnue/atomic_v2/atomic_v2_accumulator.cpp',
     'nnue/atomic_v2/atomic_v2_network.cpp',
+    'nnue/sfnn_v20/sfnn_v20_features.cpp',
+    'nnue/sfnn_v20/sfnn_v20_network.cpp',
     'nnue/features/half_ka_v2_atomic.cpp'
 )
 $sources = $relativeSources | ForEach-Object {

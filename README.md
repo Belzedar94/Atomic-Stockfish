@@ -52,7 +52,7 @@ large variant matrix:
 - the `pyffish` Python API;
 - CommonJS and ES-module JavaScript APIs;
 - lightweight Board WebAssembly and a Node UCI/NNUE WebAssembly engine;
-- Legacy Atomic NNUE V1 and AtomicNNUEV2 networks;
+- Legacy Atomic NNUE V1, AtomicNNUEV2 and Varifish's Atomic SFNNv20 networks;
 - Atomic Syzygy WDL/DTZ tables (`.atbw` and `.atbz`).
 
 UCCI, USI and non-Atomic variants are outside the release contract.
@@ -63,7 +63,7 @@ Atomic-Stockfish evaluates with NNUE only: it has no classical evaluation, so
 it needs a network to search. `make build` and `make profile-build` download the
 default network (see [Native build](#native-build)) and embed it in the
 binary, which then needs no companion file. Set `EvalFile` to use another
-compatible Legacy Atomic V1 or AtomicNNUEV2 network. `Use NNUE`
+compatible Legacy Atomic V1, AtomicNNUEV2 or Atomic SFNNv20 network. `Use NNUE`
 selects how the network result is used:
 
 ```text

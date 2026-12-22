@@ -132,6 +132,17 @@ Value Eval::evaluate(const Eval::NNUE::AnyNetwork& network,
         // scaling, Chess960 correction, or fifty-move damping. It remains
         // a data-generation-only mode.
         v = Detail::atomic_nnue_value_from_raw(rawPsqt, rawPositional);
+    else if (network.backend() == NNUE::NetworkBackend::AtomicSFNNv20)
+    {
+        // The scaling varifish gives these networks: with the king valued at 700
+        // in the material, as when their training data was scored.
+        const int npm   = int(pos.non_pawn_material()) + LegacyAtomicRoyalValue * pos.count<KING>();
+        const int scale = 924 + 32 * pos.count<PAWN>() + 32 * npm / 1024;
+
+        v = Detail::atomic_nnue_value_from_raw(rawPsqt, rawPositional);
+        v = Detail::atomic_nnue_value_from_scaled(i64(v) * 1019 / 1000 * scale / 1024);
+        v = Detail::damp_for_atomic_rule50(v, pos);
+    }
     else if (network.backend() == NNUE::NetworkBackend::AtomicNNUEV2)
     {
         // AtomicNNUEV2 networks are trained directly in Atomic engine units.
