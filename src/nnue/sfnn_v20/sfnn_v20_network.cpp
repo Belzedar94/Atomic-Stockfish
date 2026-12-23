@@ -854,6 +854,9 @@ void Network::transform(const AccumulatorState& state,
         }
 #endif
     }
+#if !defined(VECTOR) && defined(USE_RVV)
+    nnzInfo.reset_from(output);
+#endif
 }
 
 RawNetworkOutput Network::evaluate_raw(const Position&    pos,

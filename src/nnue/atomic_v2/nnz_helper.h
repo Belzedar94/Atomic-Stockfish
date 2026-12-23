@@ -101,7 +101,7 @@ struct NNZInfo {
         }
     }
 #else
-    alignas(8) u8 bitset[(Dimensions + 31) / 32];
+    alignas(8) u8 bitset[(Dimensions + 31) / 32]{};
 
     struct Cursor {
         u8* out;
