@@ -13,10 +13,6 @@
 #include <algorithm>
 #include <cassert>
 
-#if defined(USE_AVX512ICL)
-    #include <immintrin.h>
-#endif
-
 #include "../../attacks.h"
 #include "../../bitboard.h"
 #include "../../position.h"
@@ -33,7 +29,7 @@ constexpr std::array<Piece, 12> AllPieces = {
 };
 
 struct KingOrientEntry {
-    u16 bucketBase;
+    u32 bucketBase;
     u8  orient;
 };
 
@@ -42,12 +38,12 @@ constexpr auto KingOrient = []() constexpr {
     for (int c = 0; c < COLOR_NB; ++c)
         for (int s = SQ_A1; s <= SQ_H8; ++s)
         {
-            const u8     orient = u8(((s & 7) < FILE_E ? 7 : 0) ^ (56 * c));
-            const int    k      = s ^ (56 * c);
-            const int    f      = k & 7;
-            const int    r      = k >> 3;
-            const int    bucket = 4 * (7 - r) + (f < 7 - f ? f : 7 - f);
-            table[c][s]         = {u16(bucket * 11 * SQUARE_NB), orient};
+            const u8  orient = u8(((s & 7) < FILE_E ? 7 : 0) ^ (56 * c));
+            const int k      = s ^ (56 * c);
+            const int f      = k & 7;
+            const int r      = k >> 3;
+            const int bucket = 4 * (7 - r) + (f < 7 - f ? f : 7 - f);
+            table[c][s]      = {u32(K32H3::Base + bucket * 11 * SQUARE_NB), orient};
         }
     return table;
 }();
@@ -133,7 +129,7 @@ struct alignas(64) ThreatTables {
 
 const ThreatTables Threats;
 
-inline u32
+sf_always_inline inline IndexType
 threat_index(Color perspective, u8 orient, Piece attacker, Square from, Square to, Piece attacked) noexcept {
     const int   f    = int(from) ^ orient;
     const int   t    = int(to) ^ orient;
@@ -144,7 +140,7 @@ threat_index(Color perspective, u8 orient, Piece attacker, Square from, Square t
 // ---------------------------------------------------------------------------
 // PP_3Wide
 
-constexpr u16 PawnPairEnd = u16(PP3Wide::Base + PP3Wide::Dimensions);
+constexpr IndexType PawnPairEnd = PP3Wide::Base + PP3Wide::Dimensions;
 
 constexpr auto PawnPairBB = []() constexpr {
     std::array<Bitboard, SQUARE_NB> result{};
@@ -157,22 +153,22 @@ constexpr auto PawnPairBB = []() constexpr {
     return result;
 }();
 
-inline u32 make_pawn_id(Color c, int orientedSq) noexcept {
+sf_always_inline inline u32 make_pawn_id(Color c, int orientedSq) noexcept {
     return u32(48 * int(c) + orientedSq - SQ_A2);
 }
 
-inline u32 pp_idx(u32 a, u32 b) noexcept {
+sf_always_inline inline IndexType pp_idx(u32 a, u32 b) noexcept {
     const u32 hi = a > b ? a : b;
     const u32 lo = a < b ? a : b;
     return PP3Wide::Base + hi * (hi - 1) / 2 + lo;
 }
 
-inline bool pawns_changed(const DirtyPiece& dp) noexcept {
+sf_always_inline inline bool pawns_changed(const DirtyPiece& dp) noexcept {
     return type_of(dp.pc) == PAWN || (dp.remove_sq != SQ_NONE && type_of(dp.remove_pc) == PAWN);
 }
 
 // Blasts spare adjacent pawns, so pawns only change where DirtyPiece says.
-inline std::array<Bitboard, COLOR_NB>
+sf_always_inline inline std::array<Bitboard, COLOR_NB>
 pawns_after(const DirtyPiece& dp, const std::array<Bitboard, COLOR_NB>& before) noexcept {
     auto after = before;
     if (type_of(dp.pc) == PAWN)
@@ -187,74 +183,18 @@ pawns_after(const DirtyPiece& dp, const std::array<Bitboard, COLOR_NB>& before) 
     return after;
 }
 
-#if defined(USE_AVX512ICL)
-alignas(64) constexpr auto AllSquaresVec = []() constexpr {
-    std::array<i8, 64> sq{};
-    for (int i = 0; i < 64; ++i)
-        sq[i] = i8(i);
-    return sq;
-}();
-
-inline __m256i pp_idx_epi16(__m256i a, __m256i b) noexcept {
-    const __m256i hi   = _mm256_max_epu16(a, b);
-    const __m256i lo   = _mm256_min_epu16(a, b);
-    const __m256i prod = _mm256_mullo_epi16(hi, _mm256_sub_epi16(hi, _mm256_set1_epi16(1)));
-    return _mm256_add_epi16(_mm256_add_epi16(_mm256_srli_epi16(prod, 1), lo),
-                            _mm256_set1_epi16(i16(PP3Wide::Base)));
-}
-#endif
-
-template<usize N>
-inline void append_pairs_impl(Color                                    perspective,
-                              const std::array<u8, N>&                 orient,
-                              Bitboard                                 updated,
-                              Bitboard                                 pawnsW,
-                              Bitboard                                 pawnsB,
-                              const std::array<ThreatIndexList*, N>&   out,
-                              const i8*                                thrWeights) noexcept {
+template<usize N, typename ListT>
+inline void append_pairs_impl(Color                          perspective,
+                              const std::array<u8, N>&       orient,
+                              Bitboard                       updated,
+                              Bitboard                       pawnsW,
+                              Bitboard                       pawnsB,
+                              const std::array<ListT*, N>&   out,
+                              const i8*                      weights) noexcept {
     static_assert(N == 1 || N == 2);
     if (!updated)
         return;
 
-#if defined(USE_AVX512ICL)
-    (void) thrWeights;
-    const __m512i allSq = _mm512_load_si512(AllSquaresVec.data());
-    Bitboard      enemy[N];
-    __m512i       ids[N];
-    for (usize i = 0; i < N; ++i)
-    {
-        const Color p = Color(int(perspective) ^ int(i));
-        enemy[i]      = (p == WHITE) ? pawnsB : pawnsW;
-        const __m512i adj =
-          _mm512_sub_epi8(_mm512_xor_si512(allSq, _mm512_set1_epi8(i8(orient[i]))),
-                          _mm512_set1_epi8(8));
-        ids[i] = _mm512_mask_add_epi8(adj, __mmask64(enemy[i]), adj, _mm512_set1_epi8(48));
-    }
-
-    const Bitboard unchanged = (pawnsW | pawnsB) & ~updated;
-    Bitboard       u         = updated;
-    while (u)
-    {
-        const Square   a        = pop_lsb(u);
-        const Bitboard partners = PawnPairBB[a] & (unchanged | u);
-        if (!partners)
-            continue;
-        const int n = popcount(partners);
-        for (usize i = 0; i < N; ++i)
-        {
-            const u16 aId =
-              u16((int(a) ^ orient[i]) - 8) + u16(48 * bool(enemy[i] & square_bb(a)));
-            const __m256i pids = _mm256_cvtepu8_epi16(
-              _mm512_castsi512_si128(_mm512_maskz_compress_epi8(__mmask64(partners), ids[i])));
-            __m256i indices = pp_idx_epi16(_mm256_set1_epi16(i16(aId)), pids);
-            indices         = _mm256_min_epu16(indices, _mm256_set1_epi16(i16(PawnPairEnd - 1)));
-            alignas(32) u16 tmp[16];
-            _mm256_store_si256(reinterpret_cast<__m256i*>(tmp), indices);
-            for (int k = 0; k < n; ++k)
-                out[i]->push_back(tmp[k]);
-        }
-    }
-#else
     const Bitboard unchanged = (pawnsW | pawnsB) & ~updated;
     Bitboard       u         = updated;
     while (u)
@@ -276,14 +216,14 @@ inline void append_pairs_impl(Color                                    perspecti
                 const Square to = pop_lsb(group);
                 for (usize i = 0; i < N; ++i)
                 {
-                    const u32 bId = make_pawn_id(Color(int(bColor) ^ int(perspective) ^ int(i)),
-                                                 int(to) ^ orient[i]);
-                    const u32 idx = pp_idx(aId[i], bId);
+                    const u32       bId = make_pawn_id(Color(int(bColor) ^ int(perspective) ^ int(i)),
+                                                       int(to) ^ orient[i]);
+                    const IndexType idx = pp_idx(aId[i], bId);
                     if (idx < PawnPairEnd)
                     {
-                        if (thrWeights)
-                            prefetch(&thrWeights[usize(idx) * RowSize]);
-                        out[i]->push_back(u16(idx));
+                        if (weights)
+                            prefetch(&weights[usize(idx) * RowSize]);
+                        out[i]->push_back(idx);
                     }
                 }
             }
@@ -292,7 +232,48 @@ inline void append_pairs_impl(Color                                    perspecti
         push_partners(pawnsB & partners, BLACK);
         push_partners(pawnsW & partners, WHITE);
     }
-#endif
+}
+
+template<typename ListT>
+inline void append_psq_changes(Color             perspective,
+                               Square            ksq,
+                               u8                block,
+                               const DirtyPiece& dp,
+                               ListT&            removed,
+                               ListT&            added,
+                               const i8*         weights) noexcept {
+    const auto& ko        = KingOrient[perspective][ksq];
+    const auto& plane     = PlaneOffset[perspective];
+    const u32   blockBase = ko.bucketBase + u32(block) * K32H3::BlockDimensions;
+
+    auto psq = [&](Square s, Piece pc) {
+        const IndexType idx = blockBase + plane[pc] + u32(int(s) ^ ko.orient);
+        prefetch(&weights[usize(idx) * RowSize]);
+        return idx;
+    };
+
+    if (dp.atomicBlast.size())
+    {
+        removed.push_back(psq(dp.from, dp.pc));
+        if (dp.remove_sq != SQ_NONE)
+            removed.push_back(psq(dp.remove_sq, dp.remove_pc));
+        const Square arrival = dp.to != SQ_NONE ? dp.to : dp.add_sq;
+        for (const auto& blasted : dp.atomicBlast)
+            if (blasted.square != arrival)
+                removed.push_back(psq(blasted.square, blasted.pc));
+        return;
+    }
+
+    if (dp.to != dp.from)
+    {
+        removed.push_back(psq(dp.from, dp.pc));
+        if (dp.to != SQ_NONE)
+            added.push_back(psq(dp.to, dp.pc));
+    }
+    if (dp.remove_sq != SQ_NONE)
+        removed.push_back(psq(dp.remove_sq, dp.remove_pc));
+    if (dp.add_sq != SQ_NONE)
+        added.push_back(psq(dp.add_sq, dp.add_pc));
 }
 
 // ---------------------------------------------------------------------------
@@ -314,7 +295,7 @@ struct RayPassTable {
 
 const RayPassTable RayPass;
 
-inline bool can_slider_threat(Piece target, Piece slider) noexcept {
+sf_always_inline inline bool can_slider_threat(Piece target, Piece slider) noexcept {
     return type_of(target) != QUEEN || type_of(slider) == QUEEN;
 }
 
@@ -326,9 +307,10 @@ u8 psq_block(const Position& pos, Color perspective) noexcept {
     return pos.pieces(~perspective, QUEEN) ? 2 : pos.pieces(ROOK, QUEEN) ? 1 : 0;
 }
 
-u16 psq_local_index(Color perspective, Square s, Piece pc, Square ksq) noexcept {
+IndexType psq_index(Color perspective, Square s, Piece pc, Square ksq, u8 block) noexcept {
     const auto& ko = KingOrient[perspective][ksq];
-    return u16(ko.bucketBase + PlaneOffset[perspective][pc] + (int(s) ^ ko.orient));
+    return ko.bucketBase + u32(block) * K32H3::BlockDimensions + PlaneOffset[perspective][pc]
+         + u32(int(s) ^ ko.orient);
 }
 
 bool requires_refresh(const DirtyPiece& dp,
@@ -341,10 +323,10 @@ bool requires_refresh(const DirtyPiece& dp,
         || delta.blockBefore[perspective] != blockAfter || kingMoved;
 }
 
-void append_active_threats(Color perspective, const Position& pos, ThreatIndexList& active) noexcept {
-    const u8       orient      = KingOrient[perspective][pos.square<KING>(perspective)].orient;
-    const Bitboard occupied    = pos.pieces();
-    const Bitboard pawnTargets = pos.pieces(KNIGHT, ROOK);
+void append_active_threats(Color perspective, const Position& pos, ActiveIndexList& active) noexcept {
+    const u8       orient       = KingOrient[perspective][pos.square<KING>(perspective)].orient;
+    const Bitboard occupied     = pos.pieces();
+    const Bitboard pawnTargets  = pos.pieces(KNIGHT, ROOK);
     const Bitboard minorSliders = pos.pieces(PAWN, KNIGHT) | pos.pieces(BISHOP, ROOK);
     const Bitboard queenTargets = minorSliders | pos.pieces(QUEEN);
 
@@ -357,10 +339,11 @@ void append_active_threats(Color perspective, const Position& pos, ThreatIndexLi
                           & pawnTargets;
         while (attacks)
         {
-            const Square to   = pop_lsb(attacks);
-            const Square from = Square(int(to) - int(dir));
-            const u32    idx  = threat_index(perspective, orient, attacker, from, to, pos.piece_on(to));
-            active.push_back_if_lt(u16(idx), u16(FullThreats::Dimensions));
+            const Square    to   = pop_lsb(attacks);
+            const Square    from = Square(int(to) - int(dir));
+            const IndexType idx =
+              threat_index(perspective, orient, attacker, from, to, pos.piece_on(to));
+            active.push_back_if_lt(idx, FullThreats::Dimensions);
         }
     };
 
@@ -376,10 +359,10 @@ void append_active_threats(Color perspective, const Position& pos, ThreatIndexLi
             const Square from = pop_lsb(bb);
             for (Bitboard att = attacks_bb(pt, from, occupied) & targets; att;)
             {
-                const Square to = pop_lsb(att);
-                const u32    idx =
+                const Square    to = pop_lsb(att);
+                const IndexType idx =
                   threat_index(perspective, orient, attacker, from, to, pos.piece_on(to));
-                active.push_back_if_lt(u16(idx), u16(FullThreats::Dimensions));
+                active.push_back_if_lt(idx, FullThreats::Dimensions);
             }
         }
     };
@@ -397,104 +380,91 @@ void append_changed_pairs(Color                                 perspective,
                           Square                                ksq,
                           const std::array<Bitboard, COLOR_NB>& before,
                           const std::array<Bitboard, COLOR_NB>& after,
-                          ThreatIndexList&                      removed,
-                          ThreatIndexList&                      added,
-                          const i8*                             thrWeights) noexcept {
+                          ActiveIndexList&                      removed,
+                          ActiveIndexList&                      added,
+                          const i8*                             weights) noexcept {
     if (before[WHITE] == after[WHITE] && before[BLACK] == after[BLACK])
         return;
 
     const std::array<u8, 1> orient = {KingOrient[perspective][ksq].orient};
     append_pairs_impl<1>(perspective, orient,
                          (before[WHITE] & ~after[WHITE]) | (before[BLACK] & ~after[BLACK]),
-                         before[WHITE], before[BLACK], {&removed}, thrWeights);
+                         before[WHITE], before[BLACK],
+                         std::array<ActiveIndexList*, 1>{&removed}, weights);
     append_pairs_impl<1>(perspective, orient,
                          (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]),
-                         after[WHITE], after[BLACK], {&added}, thrWeights);
+                         after[WHITE], after[BLACK],
+                         std::array<ActiveIndexList*, 1>{&added}, weights);
 }
 
 void append_changed_threats_and_pairs(Color             perspective,
                                       Square            ksq,
                                       const DirtyPiece& dp,
                                       const MoveDelta&  delta,
-                                      ThreatIndexList&  thrRemoved,
-                                      ThreatIndexList&  thrAdded,
-                                      const i8*         thrWeights) noexcept {
+                                      ChangeIndexList&  removed,
+                                      ChangeIndexList&  added,
+                                      const i8*         weights) noexcept {
     const u8    orient   = KingOrient[perspective][ksq].orient;
     const usize pairSwap = 0x88u * usize(perspective);
 
     for (const DirtyThreat& t : delta.threats)
     {
-        const int   from  = int(t.pc_sq()) ^ orient;
-        const int   to    = int(t.threatened_sq()) ^ orient;
-        const usize pair  = usize(u8(t.raw() >> 16));
-        const auto& plut2 = Threats.lut2[(pair >> 4) & 7];
-        const u32   idx   = Threats.lut1Flat[pair ^ pairSwap][from < to] + plut2[from][to];
+        const int       from  = int(t.pc_sq()) ^ orient;
+        const int       to    = int(t.threatened_sq()) ^ orient;
+        const usize     pair  = usize(u8(t.raw() >> 16));
+        const auto&     plut2 = Threats.lut2[(pair >> 4) & 7];
+        const IndexType idx   = Threats.lut1Flat[pair ^ pairSwap][from < to] + plut2[from][to];
 
         if (idx < FullThreats::Dimensions)
         {
-            prefetch(&thrWeights[usize(idx) * RowSize]);
-            (t.add() ? thrAdded : thrRemoved).push_back(u16(idx));
+            prefetch(&weights[usize(idx) * RowSize]);
+            (t.add() ? added : removed).push_back(idx);
         }
     }
 
     if (pawns_changed(dp))
     {
-        const auto after = pawns_after(dp, delta.pawnsBefore);
-        append_changed_pairs(perspective, ksq, delta.pawnsBefore, after, thrRemoved, thrAdded,
-                             thrWeights);
+        const auto& before = delta.pawnsBefore;
+        const auto  after  = pawns_after(dp, before);
+        if (before[WHITE] != after[WHITE] || before[BLACK] != after[BLACK])
+        {
+            const std::array<u8, 1> orientArr = {orient};
+            append_pairs_impl<1>(perspective, orientArr,
+                                 (before[WHITE] & ~after[WHITE]) | (before[BLACK] & ~after[BLACK]),
+                                 before[WHITE], before[BLACK],
+                                 std::array<ChangeIndexList*, 1>{&removed}, weights);
+            append_pairs_impl<1>(perspective, orientArr,
+                                 (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]),
+                                 after[WHITE], after[BLACK],
+                                 std::array<ChangeIndexList*, 1>{&added}, weights);
+        }
     }
 }
 
-void append_changed_psq(Color             perspective,
-                        Square            ksq,
-                        const DirtyPiece& dp,
-                        PsqIndexList&     psqRemoved,
-                        PsqIndexList&     psqAdded,
-                        const i8*         psqBlockWeights) noexcept {
-    const auto& ko    = KingOrient[perspective][ksq];
-    const auto& plane = PlaneOffset[perspective];
-
-    auto psq = [&](Square s, Piece pc) {
-        const u16 idx = u16(ko.bucketBase + plane[pc] + (int(s) ^ ko.orient));
-        prefetch(&psqBlockWeights[usize(idx) * RowSize]);
-        return idx;
-    };
-
-    if (dp.atomicBlast.size())
-    {
-        psqRemoved.push_back(psq(dp.from, dp.pc));
-        if (dp.remove_sq != SQ_NONE)
-            psqRemoved.push_back(psq(dp.remove_sq, dp.remove_pc));
-        const Square arrival = dp.to != SQ_NONE ? dp.to : dp.add_sq;
-        for (const auto& blasted : dp.atomicBlast)
-            if (blasted.square != arrival)
-                psqRemoved.push_back(psq(blasted.square, blasted.pc));
-        return;
-    }
-
-    if (dp.to != dp.from)
-    {
-        psqRemoved.push_back(psq(dp.from, dp.pc));
-        if (dp.to != SQ_NONE)
-            psqAdded.push_back(psq(dp.to, dp.pc));
-    }
-    if (dp.remove_sq != SQ_NONE)
-        psqRemoved.push_back(psq(dp.remove_sq, dp.remove_pc));
-    if (dp.add_sq != SQ_NONE)
-        psqAdded.push_back(psq(dp.add_sq, dp.add_pc));
+void append_changed(Color             perspective,
+                    Square            ksq,
+                    u8                block,
+                    const DirtyPiece& dp,
+                    const MoveDelta&  delta,
+                    ChangeIndexList&  removed,
+                    ChangeIndexList&  added,
+                    const i8*         weights) noexcept {
+    append_psq_changes(perspective, ksq, block, dp, removed, added, weights);
+    append_changed_threats_and_pairs(perspective, ksq, dp, delta, removed, added, weights);
 }
 
 void append_changed_both(Square                                  whiteKsq,
                          Square                                  blackKsq,
+                         u8                                      whiteBlock,
+                         u8                                      blackBlock,
                          const DirtyPiece&                       dp,
                          const MoveDelta&                        delta,
-                         std::array<PsqIndexList, COLOR_NB>&     psqRemoved,
-                         std::array<PsqIndexList, COLOR_NB>&     psqAdded,
-                         std::array<ThreatIndexList, COLOR_NB>&  thrRemoved,
-                         std::array<ThreatIndexList, COLOR_NB>&  thrAdded,
-                         const i8*                               whitePsqWeights,
-                         const i8*                               blackPsqWeights,
-                         const i8*                               thrWeights) noexcept {
+                         std::array<ChangeIndexList, COLOR_NB>&  removed,
+                         std::array<ChangeIndexList, COLOR_NB>&  added,
+                         const i8*                               weights) noexcept {
+    append_psq_changes(WHITE, whiteKsq, whiteBlock, dp, removed[WHITE], added[WHITE], weights);
+    append_psq_changes(BLACK, blackKsq, blackBlock, dp, removed[BLACK], added[BLACK], weights);
+
     const u8 wOrient = KingOrient[WHITE][whiteKsq].orient;
     const u8 bOrient = KingOrient[BLACK][blackKsq].orient;
 
@@ -505,24 +475,24 @@ void append_changed_both(Square                                  whiteKsq,
         const usize pair    = usize(u8(t.raw() >> 16));
         const auto& plut2   = Threats.lut2[(pair >> 4) & 7];
 
-        const int wFrom = rawFrom ^ wOrient;
-        const int wTo   = rawTo ^ wOrient;
-        const u32 wIdx  = Threats.lut1Flat[pair][wFrom < wTo] + plut2[wFrom][wTo];
+        const int       wFrom = rawFrom ^ wOrient;
+        const int       wTo   = rawTo ^ wOrient;
+        const IndexType wIdx  = Threats.lut1Flat[pair][wFrom < wTo] + plut2[wFrom][wTo];
 
-        const int bFrom = rawFrom ^ bOrient;
-        const int bTo   = rawTo ^ bOrient;
-        const u32 bIdx  = Threats.lut1Flat[pair ^ 0x88u][bFrom < bTo] + plut2[bFrom][bTo];
+        const int       bFrom = rawFrom ^ bOrient;
+        const int       bTo   = rawTo ^ bOrient;
+        const IndexType bIdx  = Threats.lut1Flat[pair ^ 0x88u][bFrom < bTo] + plut2[bFrom][bTo];
 
         const bool isAdd = t.add();
         if (wIdx < FullThreats::Dimensions)
         {
-            prefetch(&thrWeights[usize(wIdx) * RowSize]);
-            (isAdd ? thrAdded[WHITE] : thrRemoved[WHITE]).push_back(u16(wIdx));
+            prefetch(&weights[usize(wIdx) * RowSize]);
+            (isAdd ? added[WHITE] : removed[WHITE]).push_back(wIdx);
         }
         if (bIdx < FullThreats::Dimensions)
         {
-            prefetch(&thrWeights[usize(bIdx) * RowSize]);
-            (isAdd ? thrAdded[BLACK] : thrRemoved[BLACK]).push_back(u16(bIdx));
+            prefetch(&weights[usize(bIdx) * RowSize]);
+            (isAdd ? added[BLACK] : removed[BLACK]).push_back(bIdx);
         }
     }
 
@@ -536,16 +506,15 @@ void append_changed_both(Square                                  whiteKsq,
             append_pairs_impl<2>(WHITE, orient,
                                  (before[WHITE] & ~after[WHITE]) | (before[BLACK] & ~after[BLACK]),
                                  before[WHITE], before[BLACK],
-                                 {&thrRemoved[WHITE], &thrRemoved[BLACK]}, thrWeights);
+                                 std::array<ChangeIndexList*, 2>{&removed[WHITE], &removed[BLACK]},
+                                 weights);
             append_pairs_impl<2>(WHITE, orient,
                                  (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]),
                                  after[WHITE], after[BLACK],
-                                 {&thrAdded[WHITE], &thrAdded[BLACK]}, thrWeights);
+                                 std::array<ChangeIndexList*, 2>{&added[WHITE], &added[BLACK]},
+                                 weights);
         }
     }
-
-    append_changed_psq(WHITE, whiteKsq, dp, psqRemoved[WHITE], psqAdded[WHITE], whitePsqWeights);
-    append_changed_psq(BLACK, blackKsq, dp, psqRemoved[BLACK], psqAdded[BLACK], blackPsqWeights);
 }
 
 // ---------------------------------------------------------------------------
@@ -556,99 +525,6 @@ std::array<Piece, SQUARE_NB> pieces_of(const Position& pos) noexcept {
     for (Square s = SQ_A1; s <= SQ_H8; ++s)
         pieces[s] = pos.piece_on(s);
     return pieces;
-}
-
-void compute_quiet_delta(const Position&   pos,
-                         const DirtyPiece& dp,
-                         u8                whiteBlock,
-                         u8                blackBlock,
-                         MoveDelta&        delta) noexcept {
-    assert(!dp.atomicBlast.size() && dp.add_sq == SQ_NONE && dp.remove_sq == SQ_NONE);
-    delta.threats.clear();
-    delta.refresh      = false;
-    delta.kingExploded = {false, false};
-    delta.blockBefore  = {whiteBlock, blackBlock};
-    delta.pawnsBefore  = {pos.pieces(WHITE, PAWN), pos.pieces(BLACK, PAWN)};
-
-    const Piece     pc     = dp.pc;
-    const PieceType pt     = type_of(pc);
-    const Bitboard  fromBB = square_bb(dp.from);
-    const Bitboard  toBB   = square_bb(dp.to);
-    const Bitboard  fromTo = fromBB | toBB;
-    const bool      isKing = pt == KING;
-
-    if (pt == PAWN)
-        delta.pawnsBefore[color_of(pc)] ^= fromTo;
-
-    auto emit_for_square = [&](Square s, bool addThreats, Bitboard occupied, Bitboard maskOut) {
-        const Bitboard occupiedNoK = (occupied ^ (pos.pieces(KING) & ~maskOut)) & ~ (isKing ? square_bb(s) : Bitboard(0));
-        const Bitboard rAttacks    = attacks_bb<ROOK>(s, occupied);
-        const Bitboard bAttacks    = attacks_bb<BISHOP>(s, occupied);
-
-        if (!isKing)
-        {
-            Bitboard targets;
-            switch (pt)
-            {
-            case PAWN :
-                targets = PseudoAttacks[color_of(pc)][s] & pos.pieces(KNIGHT, ROOK) & ~maskOut;
-                break;
-            case KNIGHT :
-                targets = PseudoAttacks[KNIGHT][s] & occupiedNoK;
-                break;
-            case BISHOP :
-                targets = bAttacks & occupiedNoK & ~(pos.pieces(QUEEN) & ~maskOut);
-                break;
-            case ROOK :
-                targets = rAttacks & occupiedNoK & ~(pos.pieces(QUEEN) & ~maskOut);
-                break;
-            default :
-                targets = (bAttacks | rAttacks) & occupiedNoK;
-            }
-            while (targets)
-            {
-                const Square to = pop_lsb(targets);
-                delta.threats.push_back({pc, pos.piece_on(to), s, to, addThreats});
-            }
-
-            Bitboard attackers = PseudoAttacks[KNIGHT][s] & pos.pieces(KNIGHT) & ~maskOut;
-            if (pt == KNIGHT || pt == ROOK)
-                attackers |= ((PseudoAttacks[WHITE][s] & pos.pieces(BLACK, PAWN))
-                              | (PseudoAttacks[BLACK][s] & pos.pieces(WHITE, PAWN)))
-                           & ~maskOut;
-            while (attackers)
-            {
-                const Square from = pop_lsb(attackers);
-                delta.threats.push_back({pos.piece_on(from), pc, from, s, addThreats});
-            }
-        }
-
-        Bitboard sliders =
-          ((pos.pieces(ROOK, QUEEN) & rAttacks) | (pos.pieces(BISHOP, QUEEN) & bAttacks))
-          & ~maskOut;
-        while (sliders)
-        {
-            const Square   sliderSq   = pop_lsb(sliders);
-            const Piece    slider     = pos.piece_on(sliderSq);
-            const Bitboard ray        = RayPass.bb[sliderSq][s];
-            const Bitboard discovered = ray & (rAttacks | bAttacks) & occupiedNoK;
-
-            assert(!more_than_one(discovered));
-            if (discovered && (ray & fromTo) != fromTo)
-            {
-                const Square to     = lsb(discovered);
-                const Piece  target = pos.piece_on(to);
-                if (can_slider_threat(target, slider))
-                    delta.threats.push_back({slider, target, sliderSq, to, !addThreats});
-            }
-            if (!isKing && can_slider_threat(pc, slider))
-                delta.threats.push_back({slider, pc, sliderSq, s, addThreats});
-        }
-    };
-
-    const Bitboard occAfter = pos.pieces();
-    emit_for_square(dp.to, true, occAfter, Bitboard(0));
-    emit_for_square(dp.from, false, occAfter ^ fromTo, toBB);
 }
 
 void undo_move_pieces(const DirtyPiece&             dp,
@@ -699,7 +575,7 @@ u8 MoveBoard::psq_block(Color perspective) const noexcept {
     return pieces(~perspective, QUEEN) ? 2 : pieces(ROOK, QUEEN) ? 1 : 0;
 }
 
-inline void MoveBoard::put(Piece pc, Square s) noexcept {
+sf_always_inline inline void MoveBoard::put(Piece pc, Square s) noexcept {
     board[s] = pc;
     const Bitboard sb = square_bb(s);
     byType[ALL_PIECES] |= sb;
@@ -707,7 +583,7 @@ inline void MoveBoard::put(Piece pc, Square s) noexcept {
     byColor[color_of(pc)] |= sb;
 }
 
-inline void MoveBoard::remove(Square s) noexcept {
+sf_always_inline inline void MoveBoard::remove(Square s) noexcept {
     const Piece    pc = board[s];
     const Bitboard sb = square_bb(s);
     byType[ALL_PIECES] ^= sb;
@@ -801,7 +677,7 @@ void MoveBoard::remove_blast_threats(Bitboard exploded, MoveDelta& delta) noexce
 
     for (Bitboard rem = exploded; rem;)
     {
-        if (delta.threats.size() + 40 > DirtyThreatCapacity)
+        if (delta.threats.size() + 36 > DirtyThreatCapacity)
         {
             delta.refresh = true;
             return;
@@ -811,8 +687,8 @@ void MoveBoard::remove_blast_threats(Bitboard exploded, MoveDelta& delta) noexce
         const Piece     pc = board[s];
         const PieceType pt = type_of(pc);
 
-        const Bitboard bAttacks = attacks_bb<BISHOP>(s, occBefore);
-        const Bitboard rAttacks = attacks_bb<ROOK>(s, occBefore);
+        const Bitboard bAttacks         = attacks_bb<BISHOP>(s, occBefore);
+        const Bitboard rAttacks         = attacks_bb<ROOK>(s, occBefore);
         const Bitboard survivingSliders = ((bq & bAttacks) | (rq & rAttacks)) & surviving;
 
         if (pt != KING)
@@ -921,8 +797,6 @@ void MoveBoard::undo(const DirtyPiece& dp, MoveDelta& delta) noexcept {
 
     if (dp.add_sq == SQ_NONE)
     {
-        // Single-pass quiet move undo: post-move threats at `to` (add=true),
-        // move back `to -> from`, pre-move threats at `from` (add=false).
         const Bitboard fromTo = square_bb(dp.from) | square_bb(dp.to);
         update_threats(dp.pc, true, dp.to, delta, fromTo);
         remove(dp.to);
@@ -931,7 +805,6 @@ void MoveBoard::undo(const DirtyPiece& dp, MoveDelta& delta) noexcept {
     }
     else
     {
-        // Single-pass promotion or castling (safe for overlapping Chess960 squares).
         update_threats(board[dp.add_sq], true, dp.add_sq, delta);
         remove(dp.add_sq);
         if (dp.to != SQ_NONE)

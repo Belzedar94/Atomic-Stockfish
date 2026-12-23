@@ -170,13 +170,6 @@ class Network {
     [[nodiscard]] usize       get_content_hash() const noexcept;
     [[nodiscard]] std::string shape() const;
 
-    [[nodiscard]] const i8* threat_and_pp_weights() const noexcept {
-        return threatAndPPWeights.data();
-    }
-    [[nodiscard]] const i8* psq_weights(u8 block) const noexcept {
-        return psqWeights[block].data();
-    }
-
     [[nodiscard]] RawNetworkOutput
     evaluate_raw(const Position& pos, AccumulatorStack& stack, AccumulatorCaches& caches) const;
     [[nodiscard]] NetworkOutput
@@ -193,12 +186,8 @@ class Network {
                    TransformedFeatureType* output,
                    AtomicV2::NNZInfo<L1>&  nnzInfo) const;
 
-    // Split into threat+PP weights (64368 rows) and 3 PSQ block slices (22528
-    // rows each) so all feature index lists fit in 16-bit integers.
     alignas(CacheLineSize) std::array<i16, L1> biases;
-    alignas(CacheLineSize) std::array<i8, usize(ThreatAndPPDimensions) * L1> threatAndPPWeights;
-    alignas(CacheLineSize)
-      std::array<std::array<i8, usize(K32H3::BlockDimensions) * L1>, K32H3::NumBlocks> psqWeights;
+    alignas(CacheLineSize) std::array<i8, usize(TotalDimensions) * L1> weights;
 
     std::array<NetworkArchitecture, RawLayerStacks> stacks;
     std::array<u16, RawLayerStacks>                 fallback;  // the raw stack used instead

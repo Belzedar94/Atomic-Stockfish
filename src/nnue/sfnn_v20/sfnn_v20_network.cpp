@@ -15,6 +15,7 @@
 #include <istream>
 #include <memory>
 #include <ostream>
+#include <utility>
 
 #include "../../bitboard.h"
 #include "../../position.h"
@@ -35,12 +36,6 @@ constexpr u32 MaxDescriptionSize = 1U << 20;
 constexpr auto PackusOrder        = AtomicV2::FeatureTransformer::PackusEpi16Order;
 constexpr auto InversePackusOrder = AtomicV2::FeatureTransformer::InversePackusEpi16Order;
 
-#if defined(__clang__)
-    #define SFNN_UNROLL_FULL _Pragma("clang loop unroll(full)")
-#else
-    #define SFNN_UNROLL_FULL
-#endif
-
 #if defined(USE_SSSE3)
 // Two rows of 8-bit weights are widened and summed by one maddubs, after
 // interleaving their bytes, as in varifish. Interleaving works within 128-bit
@@ -57,6 +52,15 @@ constexpr bool PermutedRows = false;
     #elif defined(USE_AVX2)
         #define vec_unpacklo_8(a, b) _mm256_unpacklo_epi8(a, b)
         #define vec_unpackhi_8(a, b) _mm256_unpackhi_epi8(a, b)
+        #define vec_maddubs_16(a, b) _mm512_unused_avx2_placeholder
+    #endif
+#else
+constexpr bool PermutedRows = true;
+#endif
+
+#if defined(USE_SSSE3) && !defined(USE_AVX512)
+    #undef vec_maddubs_16
+    #if defined(USE_AVX2)
         #define vec_maddubs_16(a, b) _mm256_maddubs_epi16(a, b)
         #define vec_srai_16(a, b) _mm256_srai_epi16(a, b)
         #define vec_xor(a, b) _mm256_xor_si256(a, b)
@@ -67,272 +71,169 @@ constexpr bool PermutedRows = false;
         #define vec_srai_16(a, b) _mm_srai_epi16(a, b)
         #define vec_xor(a, b) _mm_xor_si128(a, b)
     #endif
-#else
-constexpr bool PermutedRows = true;
 #endif
+
+// Compile-time register unrolling across both GCC and Clang so AVX-512 tiles
+// (`vec_t acc[16]`) always stay in ZMM registers with zero stack spills.
+template<usize... Is, typename Fn>
+sf_always_inline inline void unroll_seq(std::index_sequence<Is...>, Fn&& fn) noexcept {
+    (fn(std::integral_constant<IndexType, IndexType(Is)>{}), ...);
+}
+
+template<usize N, typename Fn>
+sf_always_inline inline void unroll_n(Fn&& fn) noexcept {
+    unroll_seq(std::make_index_sequence<N>{}, std::forward<Fn>(fn));
+}
 
 #ifdef VECTOR
 using Tiling = SIMDTiling<L1, L1, PSQTBuckets>;
 
-inline void prefetch_next_tile([[maybe_unused]] const i8* row) noexcept {
-    #if defined(USE_PEXT) || (!defined(USE_AVX2) && defined(USE_SSE41))
+sf_always_inline inline void prefetch_next_tile([[maybe_unused]] const i8* row) noexcept {
     if constexpr (L1 / Tiling::TileHeight > 2)
         for (IndexType i = 0; i < Tiling::TileHeight; i += CacheLineSize)
             prefetch(row + Tiling::TileHeight + i);
-    #endif
 }
 
 template<bool Add>
-inline void apply_acc_tile(vec_t* acc, const i16* tilePtr) noexcept {
+sf_always_inline inline void apply_acc_tile(vec_t* acc, const i16* tilePtr) noexcept {
     const auto* col = reinterpret_cast<const vec_t*>(tilePtr);
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; ++k)
+    unroll_n<Tiling::NumRegs>([&](auto k) {
         acc[k] = Add ? vec_add_16(acc[k], col[k]) : vec_sub_16(acc[k], col[k]);
+    });
 }
 
 template<bool Add>
-inline void apply_row(vec_t* acc, const i8* row) noexcept {
+sf_always_inline inline void apply_row(vec_t* acc, const i8* row) noexcept {
     prefetch_next_tile(row);
     #if defined(USE_SSSE3)
     const vec_t zero = vec_zero();
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        const vec_t w  = reinterpret_cast<const vec_t*>(row)[k / 2];
-        const vec_t lo = vec_srai_16(vec_unpacklo_8(zero, w), 8);
-        const vec_t hi = vec_srai_16(vec_unpackhi_8(zero, w), 8);
-        acc[k]         = Add ? vec_add_16(acc[k], lo) : vec_sub_16(acc[k], lo);
-        acc[k + 1]     = Add ? vec_add_16(acc[k + 1], hi) : vec_sub_16(acc[k + 1], hi);
-    }
+    unroll_n<Tiling::NumRegs / 2>([&](auto p) {
+        constexpr IndexType k  = 2 * p;
+        const vec_t         w  = reinterpret_cast<const vec_t*>(row)[p];
+        const vec_t         lo = vec_srai_16(vec_unpacklo_8(zero, w), 8);
+        const vec_t         hi = vec_srai_16(vec_unpackhi_8(zero, w), 8);
+        acc[k]                 = Add ? vec_add_16(acc[k], lo) : vec_sub_16(acc[k], lo);
+        acc[k + 1]             = Add ? vec_add_16(acc[k + 1], hi) : vec_sub_16(acc[k + 1], hi);
+    });
     #elif defined(USE_NEON)
     const auto* w = reinterpret_cast<const vec_i8_t*>(row);
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        acc[k]     = Add ? vaddw_s8(acc[k], vget_low_s8(w[k / 2]))
-                         : vsubw_s8(acc[k], vget_low_s8(w[k / 2]));
-        acc[k + 1] = Add ? vaddw_high_s8(acc[k + 1], w[k / 2])
-                         : vsubw_high_s8(acc[k + 1], w[k / 2]);
-    }
+    unroll_n<Tiling::NumRegs / 2>([&](auto p) {
+        constexpr IndexType k = 2 * p;
+        acc[k]     = Add ? vaddw_s8(acc[k], vget_low_s8(w[p]))
+                         : vsubw_s8(acc[k], vget_low_s8(w[p]));
+        acc[k + 1] = Add ? vaddw_high_s8(acc[k + 1], w[p])
+                         : vsubw_high_s8(acc[k + 1], w[p]);
+    });
     #else
     const auto* w = reinterpret_cast<const vec_i8_t*>(row);
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; ++k)
+    unroll_n<Tiling::NumRegs>([&](auto k) {
         acc[k] = Add ? vec_add_16(acc[k], vec_convert_8_16(w[k]))
                      : vec_sub_16(acc[k], vec_convert_8_16(w[k]));
+    });
     #endif
 }
 
     #if defined(USE_SSSE3)
 template<bool Add>
-inline void apply_pair(vec_t* acc, const i8* row0, const i8* row1) noexcept {
+sf_always_inline inline void apply_pair(vec_t* acc, const i8* row0, const i8* row1) noexcept {
     prefetch_next_tile(row0);
     prefetch_next_tile(row1);
     const vec_t ones = vec_set_16(0x0101);
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        const vec_t w0 = reinterpret_cast<const vec_t*>(row0)[k / 2];
-        const vec_t w1 = reinterpret_cast<const vec_t*>(row1)[k / 2];
-        const vec_t lo = vec_maddubs_16(ones, vec_unpacklo_8(w0, w1));
-        const vec_t hi = vec_maddubs_16(ones, vec_unpackhi_8(w0, w1));
-        acc[k]         = Add ? vec_add_16(acc[k], lo) : vec_sub_16(acc[k], lo);
-        acc[k + 1]     = Add ? vec_add_16(acc[k + 1], hi) : vec_sub_16(acc[k + 1], hi);
-    }
+    unroll_n<Tiling::NumRegs / 2>([&](auto p) {
+        constexpr IndexType k  = 2 * p;
+        const vec_t         w0 = reinterpret_cast<const vec_t*>(row0)[p];
+        const vec_t         w1 = reinterpret_cast<const vec_t*>(row1)[p];
+        const vec_t         lo = vec_maddubs_16(ones, vec_unpacklo_8(w0, w1));
+        const vec_t         hi = vec_maddubs_16(ones, vec_unpackhi_8(w0, w1));
+        acc[k]                 = Add ? vec_add_16(acc[k], lo) : vec_sub_16(acc[k], lo);
+        acc[k + 1]             = Add ? vec_add_16(acc[k + 1], hi) : vec_sub_16(acc[k + 1], hi);
+    });
 }
 
-inline void apply_difference(vec_t* acc, const i8* addRow, const i8* subRow) noexcept {
+sf_always_inline inline void apply_difference(vec_t* acc, const i8* addRow, const i8* subRow) noexcept {
     prefetch_next_tile(addRow);
     prefetch_next_tile(subRow);
     const vec_t bias  = vec_set_16(i16(0x8080));
     const vec_t signs = vec_set_16(i16(0xFF01));
-    SFNN_UNROLL_FULL
-    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        const vec_t a = vec_xor(reinterpret_cast<const vec_t*>(addRow)[k / 2], bias);
-        const vec_t s = vec_xor(reinterpret_cast<const vec_t*>(subRow)[k / 2], bias);
-        acc[k]        = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(a, s), signs));
-        acc[k + 1]    = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(a, s), signs));
-    }
-}
-
-struct PairedSidePlan {
-    const u16* psqBegin  = nullptr;
-    usize      psqPairs  = 0;
-    const i8*  bridgeA   = nullptr;
-    const i8*  bridgeB   = nullptr;
-    const u16* thrBegin  = nullptr;
-    usize      thrPairs  = 0;
-    const i8*  oddRow    = nullptr;
-};
-
-inline PairedSidePlan plan_paired_side(const u16* psq,
-                                       usize      psqLen,
-                                       const i8*  psqBase,
-                                       const u16* thr,
-                                       usize      thrLen,
-                                       const i8*  thrBase) noexcept {
-    PairedSidePlan plan;
-    plan.psqBegin = psq;
-    plan.psqPairs = psqLen / 2;
-
-    if (psqLen & 1)
-    {
-        const i8* oddPsq = psqBase + usize(psq[psqLen - 1]) * L1;
-        if (thrLen == 0)
-        {
-            plan.oddRow = oddPsq;
-            return plan;
-        }
-        plan.bridgeA = oddPsq;
-        plan.bridgeB = thrBase + usize(thr[0]) * L1;
-        ++thr;
-        --thrLen;
-    }
-
-    plan.thrBegin = thr;
-    plan.thrPairs = thrLen / 2;
-    if (thrLen & 1)
-        plan.oddRow = thrBase + usize(thr[thrLen - 1]) * L1;
-    return plan;
-}
-
-template<bool Add>
-inline void execute_paired_plan(vec_t*                acc,
-                                const PairedSidePlan& plan,
-                                const i8*             psqTile,
-                                const i8*             thrTile,
-                                IndexType             tile) noexcept {
-    for (usize p = 0; p < plan.psqPairs; ++p)
-        apply_pair<Add>(acc, psqTile + usize(plan.psqBegin[2 * p]) * L1,
-                        psqTile + usize(plan.psqBegin[2 * p + 1]) * L1);
-    if (plan.bridgeA)
-        apply_pair<Add>(acc, plan.bridgeA + tile, plan.bridgeB + tile);
-    for (usize p = 0; p < plan.thrPairs; ++p)
-        apply_pair<Add>(acc, thrTile + usize(plan.thrBegin[2 * p]) * L1,
-                        thrTile + usize(plan.thrBegin[2 * p + 1]) * L1);
-}
-
-inline void execute_odd_pair(vec_t*    acc,
-                             const i8* remOdd,
-                             const i8* addOdd,
-                             IndexType tile) noexcept {
-    if (remOdd && addOdd)
-    {
-        apply_difference(acc, addOdd + tile, remOdd + tile);
-        return;
-    }
-    if (remOdd)
-        apply_row<false>(acc, remOdd + tile);
-    if (addOdd)
-        apply_row<true>(acc, addOdd + tile);
+    unroll_n<Tiling::NumRegs / 2>([&](auto p) {
+        constexpr IndexType k = 2 * p;
+        const vec_t         a = vec_xor(reinterpret_cast<const vec_t*>(addRow)[p], bias);
+        const vec_t         s = vec_xor(reinterpret_cast<const vec_t*>(subRow)[p], bias);
+        acc[k]                = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(a, s), signs));
+        acc[k + 1]            = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(a, s), signs));
+    });
 }
     #endif
 
-template<bool Add>
-inline void apply_list_tile(vec_t* acc, const i8* weightsTile, const u16* list, usize len) noexcept {
+sf_always_inline inline void apply_changed_tile(vec_t*           acc,
+                                                const i8*        rows,
+                                                const IndexType* sub,
+                                                const IndexType* remEnd,
+                                                const IndexType* add,
+                                                const IndexType* addEnd) noexcept {
     #if defined(USE_SSSE3)
-    const usize pairs = len / 2;
-    for (usize p = 0; p < pairs; ++p)
-        apply_pair<Add>(acc, weightsTile + usize(list[2 * p]) * L1,
-                        weightsTile + usize(list[2 * p + 1]) * L1);
-    if (len & 1)
-        apply_row<Add>(acc, weightsTile + usize(list[len - 1]) * L1);
+    for (; remEnd - sub >= 2; sub += 2)
+        apply_pair<false>(acc, &rows[usize(sub[0]) * L1], &rows[usize(sub[1]) * L1]);
+    for (; addEnd - add >= 2; add += 2)
+        apply_pair<true>(acc, &rows[usize(add[0]) * L1], &rows[usize(add[1]) * L1]);
+    if (sub != remEnd && add != addEnd)
+        apply_difference(acc, &rows[usize(*add) * L1], &rows[usize(*sub) * L1]);
+    else if (sub != remEnd)
+        apply_row<false>(acc, &rows[usize(*sub) * L1]);
+    else if (add != addEnd)
+        apply_row<true>(acc, &rows[usize(*add) * L1]);
     #else
-    for (usize i = 0; i < len; ++i)
-        apply_row<Add>(acc, weightsTile + usize(list[i]) * L1);
-    #endif
-}
-
-inline void apply_changed_single_table_tile(vec_t*     acc,
-                                            const i8*  weightsBase,
-                                            IndexType  tile,
-                                            const u16* rem,
-                                            usize      remLen,
-                                            const u16* add,
-                                            usize      addLen) noexcept {
-    const i8* wTile = weightsBase + tile;
-    #if defined(USE_SSSE3)
-    const usize remPairs = remLen / 2;
-    const usize addPairs = addLen / 2;
-    for (usize p = 0; p < remPairs; ++p)
-        apply_pair<false>(acc, wTile + usize(rem[2 * p]) * L1,
-                          wTile + usize(rem[2 * p + 1]) * L1);
-    for (usize p = 0; p < addPairs; ++p)
-        apply_pair<true>(acc, wTile + usize(add[2 * p]) * L1,
-                         wTile + usize(add[2 * p + 1]) * L1);
-    const i8* remOdd = (remLen & 1) ? (weightsBase + usize(rem[remLen - 1]) * L1) : nullptr;
-    const i8* addOdd = (addLen & 1) ? (weightsBase + usize(add[addLen - 1]) * L1) : nullptr;
-    execute_odd_pair(acc, remOdd, addOdd, tile);
-    #else
-    apply_list_tile<false>(acc, wTile, rem, remLen);
-    apply_list_tile<true>(acc, wTile, add, addLen);
+    for (; sub != remEnd; ++sub)
+        apply_row<false>(acc, &rows[usize(*sub) * L1]);
+    for (; add != addEnd; ++add)
+        apply_row<true>(acc, &rows[usize(*add) * L1]);
     #endif
 }
 #endif
 
-// Combined incremental update across PSQ block weights and threat+PP weights.
-void apply_combined(const i8*                  psqBase,
-                    const i8*                  thrBase,
-                    const std::array<i16, L1>& source,
-                    std::array<i16, L1>&       target,
-                    const PsqIndexList&        psqRemoved,
-                    const PsqIndexList&        psqAdded,
-                    const ThreatIndexList&     thrRemoved,
-                    const ThreatIndexList&     thrAdded) noexcept {
+// 5-argument single-table apply: minimal GPR pressure for GCC and Clang,
+// pairing same-sign rows first (automatically bridging odd PSQ + threat rows)
+// and using apply_difference at most once.
+void apply_raw(const i8*                  weights,
+               const std::array<i16, L1>& source,
+               std::array<i16, L1>&       target,
+               const IndexType*           remBegin,
+               const IndexType*           remEnd,
+               const IndexType*           addBegin,
+               const IndexType*           addEnd) noexcept {
 #ifdef VECTOR
     vec_t acc[Tiling::NumRegs];
-
-    #if defined(USE_SSSE3)
-    const auto remPlan = plan_paired_side(psqRemoved.begin(), psqRemoved.size(), psqBase,
-                                          thrRemoved.begin(), thrRemoved.size(), thrBase);
-    const auto addPlan = plan_paired_side(psqAdded.begin(), psqAdded.size(), psqBase,
-                                          thrAdded.begin(), thrAdded.size(), thrBase);
-    #endif
 
     for (IndexType tile = 0; tile < L1; tile += Tiling::TileHeight)
     {
         const auto* from = reinterpret_cast<const vec_t*>(&source[tile]);
         auto*       to   = reinterpret_cast<vec_t*>(&target[tile]);
 
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            acc[k] = from[k];
+        unroll_n<Tiling::NumRegs>([&](auto k) { acc[k] = from[k]; });
 
-        const i8* psqTile = psqBase + tile;
-        const i8* thrTile = thrBase + tile;
+        apply_changed_tile(acc, weights + tile, remBegin, remEnd, addBegin, addEnd);
 
-    #if defined(USE_SSSE3)
-        execute_paired_plan<false>(acc, remPlan, psqTile, thrTile, tile);
-        execute_paired_plan<true>(acc, addPlan, psqTile, thrTile, tile);
-        execute_odd_pair(acc, remPlan.oddRow, addPlan.oddRow, tile);
-    #else
-        apply_list_tile<false>(acc, psqTile, psqRemoved.begin(), psqRemoved.size());
-        apply_list_tile<false>(acc, thrTile, thrRemoved.begin(), thrRemoved.size());
-        apply_list_tile<true>(acc, psqTile, psqAdded.begin(), psqAdded.size());
-        apply_list_tile<true>(acc, thrTile, thrAdded.begin(), thrAdded.size());
-    #endif
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            vec_store(&to[k], acc[k]);
+        unroll_n<Tiling::NumRegs>([&](auto k) { vec_store(&to[k], acc[k]); });
     }
 #else
     if (&target != &source)
         target = source;
-    for (const u16 index : psqRemoved)
+    for (const IndexType* it = remBegin; it != remEnd; ++it)
         for (IndexType j = 0; j < L1; ++j)
-            target[j] = i16(target[j] - psqBase[usize(index) * L1 + j]);
-    for (const u16 index : thrRemoved)
+            target[j] = i16(target[j] - weights[usize(*it) * L1 + j]);
+    for (const IndexType* it = addBegin; it != addEnd; ++it)
         for (IndexType j = 0; j < L1; ++j)
-            target[j] = i16(target[j] - thrBase[usize(index) * L1 + j]);
-    for (const u16 index : psqAdded)
-        for (IndexType j = 0; j < L1; ++j)
-            target[j] = i16(target[j] + psqBase[usize(index) * L1 + j]);
-    for (const u16 index : thrAdded)
-        for (IndexType j = 0; j < L1; ++j)
-            target[j] = i16(target[j] + thrBase[usize(index) * L1 + j]);
+            target[j] = i16(target[j] + weights[usize(*it) * L1 + j]);
 #endif
+}
+
+template<typename RemList, typename AddList>
+sf_always_inline inline void apply(const i8*                  weights,
+                                   const std::array<i16, L1>& source,
+                                   std::array<i16, L1>&       target,
+                                   const RemList&             removed,
+                                   const AddList&             added) noexcept {
+    apply_raw(weights, source, target, removed.begin(), removed.end(), added.begin(), added.end());
 }
 
 Bitboard changed_squares(const std::array<Piece, SQUARE_NB>& a,
@@ -366,7 +267,9 @@ Bitboard changed_squares(const std::array<Piece, SQUARE_NB>& a,
 #endif
 }
 
-inline usize king_half(Square ksq) noexcept { return usize((int(ksq) & 4) != 0); }
+sf_always_inline inline usize king_half(Square ksq) noexcept {
+    return usize((int(ksq) & 4) != 0);
+}
 
 usize raw_layer_stack(const Position& pos) noexcept {
     constexpr Bitboard QueenSide = FileABB | FileBBB | FileCBB | FileDBB;
@@ -440,14 +343,8 @@ void AccumulatorStack::prepare_deltas(const Position& pos,
     {
         if (!top.hasDelta)
         {
-            const auto& dp = top.dirtyPiece;
-            if (!dp.atomicBlast.size() && dp.add_sq == SQ_NONE)
-                compute_quiet_delta(pos, dp, whiteBlock, blackBlock, top.delta);
-            else
-            {
-                MoveBoard board(pos);
-                board.undo(dp, top.delta);
-            }
+            MoveBoard board(pos);
+            board.undo(top.dirtyPiece, top.delta);
             top.hasDelta = true;
         }
         return;
@@ -468,20 +365,20 @@ void AccumulatorStack::prepare_deltas(const Position& pos,
         }
         if (requires_refresh(st.dirtyPiece, st.delta, c, curBlock))
         {
-            if (!canHybrid || hybridUsed || st.delta.refresh || st.delta.kingExploded[c])
+            if (!canHybrid || hybridUsed || st.delta.refresh || st.delta.kingExploded[c]
+                || st.delta.blockBefore[c] != curBlock)
             {
                 done = true;
                 return;
             }
             const Square oldKsq =
               (st.dirtyPiece.pc == make_piece(c, KING)) ? st.dirtyPiece.from : curKsq;
-            if (((int(oldKsq) ^ int(curKsq)) & 4) != 0)
+            if (oldKsq == curKsq || ((int(oldKsq) ^ int(curKsq)) & 4) != 0)
             {
                 done = true;
                 return;
             }
             hybridUsed = true;
-            curBlock   = st.delta.blockBefore[c];
             curKsq     = oldKsq;
         }
     };
@@ -560,20 +457,16 @@ void AccumulatorStack::forward_update_range(Color          perspective,
                                             const Network& network,
                                             usize          begin,
                                             usize          end) noexcept {
-    const i8* psqBase = network.psq_weights(block);
-    const i8* thrBase = network.threat_and_pp_weights();
+    const i8* w = network.weights.data();
 
     for (usize i = begin + 1; i < end; ++i)
     {
         auto&           state = accumulators[i];
-        PsqIndexList    psqRem, psqAdd;
-        ThreatIndexList thrRem, thrAdd;
+        ChangeIndexList removed, added;
 
-        append_changed_threats_and_pairs(perspective, ksq, state.dirtyPiece, state.delta, thrRem,
-                                         thrAdd, thrBase);
-        append_changed_psq(perspective, ksq, state.dirtyPiece, psqRem, psqAdd, psqBase);
-        apply_combined(psqBase, thrBase, accumulators[i - 1].accumulation[perspective],
-                       state.accumulation[perspective], psqRem, psqAdd, thrRem, thrAdd);
+        append_changed(perspective, ksq, block, state.dirtyPiece, state.delta, removed, added, w);
+        apply(w, accumulators[i - 1].accumulation[perspective], state.accumulation[perspective],
+              removed, added);
         state.computed[perspective] = true;
     }
 }
@@ -583,21 +476,16 @@ void AccumulatorStack::backward_update_range(Color          perspective,
                                              u8             block,
                                              const Network& network,
                                              usize          end) noexcept {
-    const i8* psqBase = network.psq_weights(block);
-    const i8* thrBase = network.threat_and_pp_weights();
+    const i8* w = network.weights.data();
 
     for (usize i = size - 1; i > end; --i)
     {
         const auto&     state = accumulators[i];
-        PsqIndexList    psqGone, psqCome;
-        ThreatIndexList thrGone, thrCome;
+        ChangeIndexList gone, come;
 
-        append_changed_threats_and_pairs(perspective, ksq, state.dirtyPiece, state.delta, thrGone,
-                                         thrCome, thrBase);
-        append_changed_psq(perspective, ksq, state.dirtyPiece, psqGone, psqCome, psqBase);
-        apply_combined(psqBase, thrBase, state.accumulation[perspective],
-                       accumulators[i - 1].accumulation[perspective], psqCome, psqGone, thrCome,
-                       thrGone);
+        append_changed(perspective, ksq, block, state.dirtyPiece, state.delta, gone, come, w);
+        apply(w, state.accumulation[perspective], accumulators[i - 1].accumulation[perspective],
+              come, gone);
         accumulators[i - 1].computed[perspective] = true;
     }
 }
@@ -617,25 +505,20 @@ void AccumulatorStack::forward_update_both(const Position& pos,
     if (blackBegin < shared)
         forward_update_range(BLACK, bKsq, blackBlock, network, blackBegin, shared + 1);
 
-    const i8* wPsqBase = network.psq_weights(whiteBlock);
-    const i8* bPsqBase = network.psq_weights(blackBlock);
-    const i8* thrBase  = network.threat_and_pp_weights();
+    const i8* w = network.weights.data();
 
     for (usize i = shared + 1; i < size; ++i)
     {
         auto&                                  state = accumulators[i];
-        std::array<PsqIndexList, COLOR_NB>     psqRem, psqAdd;
-        std::array<ThreatIndexList, COLOR_NB>  thrRem, thrAdd;
+        std::array<ChangeIndexList, COLOR_NB>  removed, added;
 
-        append_changed_both(wKsq, bKsq, state.dirtyPiece, state.delta, psqRem, psqAdd, thrRem,
-                            thrAdd, wPsqBase, bPsqBase, thrBase);
+        append_changed_both(wKsq, bKsq, whiteBlock, blackBlock, state.dirtyPiece, state.delta,
+                            removed, added, w);
 
-        apply_combined(wPsqBase, thrBase, accumulators[i - 1].accumulation[WHITE],
-                       state.accumulation[WHITE], psqRem[WHITE], psqAdd[WHITE], thrRem[WHITE],
-                       thrAdd[WHITE]);
-        apply_combined(bPsqBase, thrBase, accumulators[i - 1].accumulation[BLACK],
-                       state.accumulation[BLACK], psqRem[BLACK], psqAdd[BLACK], thrRem[BLACK],
-                       thrAdd[BLACK]);
+        apply(w, accumulators[i - 1].accumulation[WHITE], state.accumulation[WHITE], removed[WHITE],
+              added[WHITE]);
+        apply(w, accumulators[i - 1].accumulation[BLACK], state.accumulation[BLACK], removed[BLACK],
+              added[BLACK]);
         state.computed = {true, true};
     }
 }
@@ -651,26 +534,26 @@ bool AccumulatorStack::try_hybrid_update(Color              perspective,
         return false;
 
     auto& st = accumulators[idx];
-    if (!st.hasDelta || st.delta.refresh || st.delta.kingExploded[perspective])
+    if (!st.hasDelta || st.delta.refresh || st.delta.kingExploded[perspective]
+        || st.delta.blockBefore[perspective] != block)
         return false;
 
     const Square ksq    = pos.square<KING>(perspective);
     const Piece  king   = make_piece(perspective, KING);
     const Square oldKsq = (st.dirtyPiece.pc == king) ? st.dirtyPiece.from : ksq;
-    const u8     oldBlk = st.delta.blockBefore[perspective];
 
-    if (((int(oldKsq) ^ int(ksq)) & 4) != 0 || (oldKsq == ksq && oldBlk == block))
+    if (oldKsq == ksq || ((int(oldKsq) ^ int(ksq)) & 4) != 0)
         return false;
 
     if (!accumulators[idx - 1].computed[perspective])
     {
-        const usize begin = find_last_usable(perspective, oldBlk, idx - 1);
+        const usize begin = find_last_usable(perspective, block, idx - 1);
         if (!accumulators[begin].computed[perspective])
             return false;
         for (usize k = begin + 1; k < idx; ++k)
             if (!accumulators[k].hasDelta)
                 return false;
-        forward_update_range(perspective, oldKsq, oldBlk, network, begin, idx);
+        forward_update_range(perspective, oldKsq, block, network, begin, idx);
     }
 
     std::array<Piece, SQUARE_NB> pieces  = pieces_of(pos);
@@ -682,81 +565,57 @@ bool AccumulatorStack::try_hybrid_update(Color              perspective,
     Bitboard                     prevPieceBB = pieceBB;
     undo_move_pieces(st.dirtyPiece, prevPieces, prevPieceBB);
 
-    auto&     oldEntry      = caches.entries[oldBlk][oldKsq][perspective];
-    auto&     newEntry      = caches.entries[block][ksq][perspective];
-    const i8* oldPsqWeights = network.psq_weights(oldBlk);
-    const i8* newPsqWeights = network.psq_weights(block);
-    const i8* thrWeights    = network.threat_and_pp_weights();
+    auto&          oldEntry = caches.entries[block][oldKsq][perspective];
+    const Bitboard oldDiff  = changed_squares(oldEntry.pieces, prevPieces);
+    const int      oldCost  = popcount(oldDiff & oldEntry.pieceBB) + popcount(oldDiff & prevPieceBB)
+                       + int(st.delta.threats.size());
+    if (oldCost > 24)
+        return false;
+
+    auto&     newEntry = caches.entries[block][ksq][perspective];
+    const i8* w        = network.weights.data();
 
     PsqIndexList oldRem, oldAdd, newRem, newAdd;
+    for (Bitboard b = oldDiff & oldEntry.pieceBB; b;)
     {
-        const Bitboard oldDiff = changed_squares(oldEntry.pieces, prevPieces);
-        for (Bitboard b = oldDiff & oldEntry.pieceBB; b;)
-        {
-            const Square s   = pop_lsb(b);
-            const u16    ind = psq_local_index(perspective, s, oldEntry.pieces[s], oldKsq);
-            prefetch(&oldPsqWeights[usize(ind) * L1]);
-            oldRem.push_back(ind);
-        }
-        for (Bitboard b = oldDiff & prevPieceBB; b;)
-        {
-            const Square s   = pop_lsb(b);
-            const u16    ind = psq_local_index(perspective, s, prevPieces[s], oldKsq);
-            prefetch(&oldPsqWeights[usize(ind) * L1]);
-            oldAdd.push_back(ind);
-        }
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, oldEntry.pieces[s], oldKsq, block);
+        prefetch(&w[usize(ind) * L1]);
+        oldRem.push_back(ind);
     }
+    for (Bitboard b = oldDiff & prevPieceBB; b;)
     {
-        const Bitboard newDiff = changed_squares(newEntry.pieces, pieces);
-        for (Bitboard b = newDiff & newEntry.pieceBB; b;)
-        {
-            const Square s   = pop_lsb(b);
-            const u16    ind = psq_local_index(perspective, s, newEntry.pieces[s], ksq);
-            prefetch(&newPsqWeights[usize(ind) * L1]);
-            newRem.push_back(ind);
-        }
-        for (Bitboard b = newDiff & pieceBB; b;)
-        {
-            const Square s   = pop_lsb(b);
-            const u16    ind = psq_local_index(perspective, s, pieces[s], ksq);
-            prefetch(&newPsqWeights[usize(ind) * L1]);
-            newAdd.push_back(ind);
-        }
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, prevPieces[s], oldKsq, block);
+        prefetch(&w[usize(ind) * L1]);
+        oldAdd.push_back(ind);
+    }
+
+    const Bitboard newDiff = changed_squares(newEntry.pieces, pieces);
+    for (Bitboard b = newDiff & newEntry.pieceBB; b;)
+    {
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, newEntry.pieces[s], ksq, block);
+        prefetch(&w[usize(ind) * L1]);
+        newRem.push_back(ind);
+    }
+    for (Bitboard b = newDiff & pieceBB; b;)
+    {
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, pieces[s], ksq, block);
+        prefetch(&w[usize(ind) * L1]);
+        newAdd.push_back(ind);
     }
 
     if (oldRem.size() || oldAdd.size())
     {
-#ifdef VECTOR
-        vec_t acc[Tiling::NumRegs];
-        for (IndexType tile = 0; tile < L1; tile += Tiling::TileHeight)
-        {
-            auto* entryVec = reinterpret_cast<vec_t*>(&oldEntry.accumulation[tile]);
-            SFNN_UNROLL_FULL
-            for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-                acc[k] = entryVec[k];
-            apply_changed_single_table_tile(acc, oldPsqWeights, tile, oldRem.begin(), oldRem.size(),
-                                            oldAdd.begin(), oldAdd.size());
-            SFNN_UNROLL_FULL
-            for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-                vec_store(&entryVec[k], acc[k]);
-        }
-#else
-        for (const u16 ind : oldRem)
-            for (IndexType j = 0; j < L1; ++j)
-                oldEntry.accumulation[j] =
-                  i16(oldEntry.accumulation[j] - oldPsqWeights[usize(ind) * L1 + j]);
-        for (const u16 ind : oldAdd)
-            for (IndexType j = 0; j < L1; ++j)
-                oldEntry.accumulation[j] =
-                  i16(oldEntry.accumulation[j] + oldPsqWeights[usize(ind) * L1 + j]);
-#endif
+        apply(w, oldEntry.accumulation, oldEntry.accumulation, oldRem, oldAdd);
         oldEntry.pieces  = prevPieces;
         oldEntry.pieceBB = prevPieceBB;
     }
 
-    ThreatIndexList thrRem, thrAdd;
-    append_changed_threats_and_pairs(perspective, ksq, st.dirtyPiece, st.delta, thrRem, thrAdd,
-                                     thrWeights);
+    ChangeIndexList thrRem, thrAdd;
+    append_changed_threats_and_pairs(perspective, ksq, st.dirtyPiece, st.delta, thrRem, thrAdd, w);
 
     const auto& prevAcc = accumulators[idx - 1].accumulation[perspective];
     auto&       toAcc   = st.accumulation[perspective];
@@ -765,46 +624,25 @@ bool AccumulatorStack::try_hybrid_update(Color              perspective,
     vec_t acc[Tiling::NumRegs];
     for (IndexType tile = 0; tile < L1; tile += Tiling::TileHeight)
     {
-        auto* newVec = reinterpret_cast<vec_t*>(&newEntry.accumulation[tile]);
-        auto* outVec = reinterpret_cast<vec_t*>(&toAcc[tile]);
+        auto*     newVec = reinterpret_cast<vec_t*>(&newEntry.accumulation[tile]);
+        auto*     outVec = reinterpret_cast<vec_t*>(&toAcc[tile]);
+        const i8* rows   = w + tile;
 
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            acc[k] = newVec[k];
-
-        apply_changed_single_table_tile(acc, newPsqWeights, tile, newRem.begin(), newRem.size(),
-                                        newAdd.begin(), newAdd.size());
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            vec_store(&newVec[k], acc[k]);
+        unroll_n<Tiling::NumRegs>([&](auto k) { acc[k] = newVec[k]; });
+        apply_changed_tile(acc, rows, newRem.begin(), newRem.end(), newAdd.begin(), newAdd.end());
+        unroll_n<Tiling::NumRegs>([&](auto k) { vec_store(&newVec[k], acc[k]); });
 
         apply_acc_tile<true>(acc, &prevAcc[tile]);
         apply_acc_tile<false>(acc, &oldEntry.accumulation[tile]);
-        apply_changed_single_table_tile(acc, thrWeights, tile, thrRem.begin(), thrRem.size(),
-                                        thrAdd.begin(), thrAdd.size());
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            vec_store(&outVec[k], acc[k]);
+        apply_changed_tile(acc, rows, thrRem.begin(), thrRem.end(), thrAdd.begin(), thrAdd.end());
+        unroll_n<Tiling::NumRegs>([&](auto k) { vec_store(&outVec[k], acc[k]); });
     }
 #else
-    for (const u16 ind : newRem)
-        for (IndexType j = 0; j < L1; ++j)
-            newEntry.accumulation[j] =
-              i16(newEntry.accumulation[j] - newPsqWeights[usize(ind) * L1 + j]);
-    for (const u16 ind : newAdd)
-        for (IndexType j = 0; j < L1; ++j)
-            newEntry.accumulation[j] =
-              i16(newEntry.accumulation[j] + newPsqWeights[usize(ind) * L1 + j]);
+    if (newRem.size() || newAdd.size())
+        apply(w, newEntry.accumulation, newEntry.accumulation, newRem, newAdd);
     for (IndexType j = 0; j < L1; ++j)
         toAcc[j] = i16(newEntry.accumulation[j] + prevAcc[j] - oldEntry.accumulation[j]);
-    for (const u16 ind : thrRem)
-        for (IndexType j = 0; j < L1; ++j)
-            toAcc[j] = i16(toAcc[j] - thrWeights[usize(ind) * L1 + j]);
-    for (const u16 ind : thrAdd)
-        for (IndexType j = 0; j < L1; ++j)
-            toAcc[j] = i16(toAcc[j] + thrWeights[usize(ind) * L1 + j]);
+    apply(w, toAcc, toAcc, thrRem, thrAdd);
 #endif
 
     newEntry.pieces          = pieces;
@@ -818,11 +656,10 @@ void AccumulatorStack::refresh_side(Color              perspective,
                                     const Network&     network,
                                     AccumulatorCaches& caches,
                                     u8                 block) noexcept {
-    const Square ksq        = pos.square<KING>(perspective);
-    const i8*    psqWeights = network.psq_weights(block);
-    const i8*    thrWeights = network.threat_and_pp_weights();
-    auto&        entry      = caches.entries[block][ksq][perspective];
-    auto&        last       = accumulators[size - 1];
+    const Square ksq   = pos.square<KING>(perspective);
+    const i8*    w     = network.weights.data();
+    auto&        entry = caches.entries[block][ksq][perspective];
+    auto&        last  = accumulators[size - 1];
 
     PsqIndexList psqRem, psqAdd;
     const auto   pieces  = pieces_of(pos);
@@ -830,39 +667,39 @@ void AccumulatorStack::refresh_side(Color              perspective,
 
     for (Bitboard b = changed & entry.pieceBB; b;)
     {
-        const Square s   = pop_lsb(b);
-        const u16    ind = psq_local_index(perspective, s, entry.pieces[s], ksq);
-        prefetch(&psqWeights[usize(ind) * L1]);
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, entry.pieces[s], ksq, block);
+        prefetch(&w[usize(ind) * L1]);
         psqRem.push_back(ind);
     }
     for (Bitboard b = changed & pos.pieces(); b;)
     {
-        const Square s   = pop_lsb(b);
-        const u16    ind = psq_local_index(perspective, s, pieces[s], ksq);
-        prefetch(&psqWeights[usize(ind) * L1]);
+        const Square    s   = pop_lsb(b);
+        const IndexType ind = psq_index(perspective, s, pieces[s], ksq, block);
+        prefetch(&w[usize(ind) * L1]);
         psqAdd.push_back(ind);
     }
+    if (psqRem.size() || psqAdd.size())
+        apply(w, entry.accumulation, entry.accumulation, psqRem, psqAdd);
     entry.pieces  = pieces;
     entry.pieceBB = pos.pieces();
 
-    ThreatIndexList activeThreats;
-    append_active_threats(perspective, pos, activeThreats);
-    for (const u16 ind : activeThreats)
-        prefetch(&thrWeights[usize(ind) * L1]);
-
-    const std::array<Bitboard, COLOR_NB> pawns = {pos.pieces(WHITE, PAWN), pos.pieces(BLACK, PAWN)};
-    const bool                           hasPawns     = bool(pawns[WHITE] | pawns[BLACK]);
-    bool                                 pairsChanged = false;
-    ThreatIndexList                      pairsRem, pairsAdd;
-    auto& pairEntry = caches.pairs[perspective][king_half(ksq)];
+    const std::array<Bitboard, COLOR_NB> pawns    = {pos.pieces(WHITE, PAWN), pos.pieces(BLACK, PAWN)};
+    const bool                           hasPawns = bool(pawns[WHITE] | pawns[BLACK]);
+    auto& pairEntry                               = caches.pairs[perspective][king_half(ksq)];
 
     if (hasPawns && pairEntry.pawns != pawns)
     {
-        append_changed_pairs(perspective, ksq, pairEntry.pawns, pawns, pairsRem, pairsAdd,
-                             thrWeights);
+        ActiveIndexList pairsRem, pairsAdd;
+        append_changed_pairs(perspective, ksq, pairEntry.pawns, pawns, pairsRem, pairsAdd, w);
+        apply(w, pairEntry.accumulation, pairEntry.accumulation, pairsRem, pairsAdd);
         pairEntry.pawns = pawns;
-        pairsChanged    = true;
     }
+
+    ActiveIndexList activeThreats;
+    append_active_threats(perspective, pos, activeThreats);
+    for (const IndexType ind : activeThreats)
+        prefetch(&w[usize(ind) * L1]);
 
     auto& toAcc = last.accumulation[perspective];
 
@@ -870,67 +707,22 @@ void AccumulatorStack::refresh_side(Color              perspective,
     vec_t acc[Tiling::NumRegs];
     for (IndexType tile = 0; tile < L1; tile += Tiling::TileHeight)
     {
-        if (pairsChanged)
-        {
-            auto* pairVec = reinterpret_cast<vec_t*>(&pairEntry.accumulation[tile]);
-            vec_t pAcc[Tiling::NumRegs];
-            SFNN_UNROLL_FULL
-            for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-                pAcc[k] = pairVec[k];
-            apply_changed_single_table_tile(pAcc, thrWeights, tile, pairsRem.begin(),
-                                            pairsRem.size(), pairsAdd.begin(), pairsAdd.size());
-            SFNN_UNROLL_FULL
-            for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-                vec_store(&pairVec[k], pAcc[k]);
-        }
+        const auto* entryVec = reinterpret_cast<const vec_t*>(&entry.accumulation[tile]);
+        auto*       outVec   = reinterpret_cast<vec_t*>(&toAcc[tile]);
 
-        auto* entryVec = reinterpret_cast<vec_t*>(&entry.accumulation[tile]);
-        auto* outVec   = reinterpret_cast<vec_t*>(&toAcc[tile]);
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            acc[k] = entryVec[k];
-
-        apply_changed_single_table_tile(acc, psqWeights, tile, psqRem.begin(), psqRem.size(),
-                                        psqAdd.begin(), psqAdd.size());
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            vec_store(&entryVec[k], acc[k]);
-
-        apply_list_tile<true>(acc, thrWeights + tile, activeThreats.begin(), activeThreats.size());
+        unroll_n<Tiling::NumRegs>([&](auto k) { acc[k] = entryVec[k]; });
         if (hasPawns)
             apply_acc_tile<true>(acc, &pairEntry.accumulation[tile]);
-
-        SFNN_UNROLL_FULL
-        for (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            vec_store(&outVec[k], acc[k]);
+        apply_changed_tile(acc, w + tile, activeThreats.begin(), activeThreats.begin(),
+                           activeThreats.begin(), activeThreats.end());
+        unroll_n<Tiling::NumRegs>([&](auto k) { vec_store(&outVec[k], acc[k]); });
     }
 #else
-    if (pairsChanged)
-    {
-        for (const u16 ind : pairsRem)
-            for (IndexType j = 0; j < L1; ++j)
-                pairEntry.accumulation[j] =
-                  i16(pairEntry.accumulation[j] - thrWeights[usize(ind) * L1 + j]);
-        for (const u16 ind : pairsAdd)
-            for (IndexType j = 0; j < L1; ++j)
-                pairEntry.accumulation[j] =
-                  i16(pairEntry.accumulation[j] + thrWeights[usize(ind) * L1 + j]);
-    }
-    for (const u16 ind : psqRem)
-        for (IndexType j = 0; j < L1; ++j)
-            entry.accumulation[j] = i16(entry.accumulation[j] - psqWeights[usize(ind) * L1 + j]);
-    for (const u16 ind : psqAdd)
-        for (IndexType j = 0; j < L1; ++j)
-            entry.accumulation[j] = i16(entry.accumulation[j] + psqWeights[usize(ind) * L1 + j]);
     toAcc = entry.accumulation;
-    for (const u16 ind : activeThreats)
-        for (IndexType j = 0; j < L1; ++j)
-            toAcc[j] = i16(toAcc[j] + thrWeights[usize(ind) * L1 + j]);
     if (hasPawns)
         for (IndexType j = 0; j < L1; ++j)
             toAcc[j] = i16(toAcc[j] + pairEntry.accumulation[j]);
+    apply(w, toAcc, toAcc, ActiveIndexList{}, activeThreats);
 #endif
 
     last.computed[perspective] = true;
@@ -1011,9 +803,7 @@ void Network::transform(const AccumulatorState& state,
         for (IndexType j = 0; j < NumOutputChunks; j += 2)
         {
             vec_t packed[2];
-            SFNN_UNROLL_FULL
-            for (IndexType k = 0; k < 2; ++k)
-            {
+            unroll_n<2>([&](auto k) {
                 const IndexType i = (j + k) * 2;
 
                 const vec_t acc0a = in0[i + 0];
@@ -1051,7 +841,7 @@ void Network::transform(const AccumulatorState& state,
     #endif
 
                 packed[k] = out[j + k] = result;
-            }
+            });
 
             cursor.record2(packed[0], packed[1]);
         }
@@ -1162,21 +952,13 @@ bool Network::load(std::istream& stream, std::string& description, std::string& 
         return fail("incompatible feature transformer hash");
     for (i16& bias : biases)
         IO::read_little_endian(stream, bias);
-    stream.read(reinterpret_cast<char*>(threatAndPPWeights.data()),
-                std::streamsize(threatAndPPWeights.size()));
-    for (auto& blockWeights : psqWeights)
-        stream.read(reinterpret_cast<char*>(blockWeights.data()),
-                    std::streamsize(blockWeights.size()));
+    stream.read(reinterpret_cast<char*>(weights.data()), std::streamsize(weights.size()));
     if (!stream)
         return fail("truncated feature transformer");
 
     AtomicV2::permute<16>(biases, PackusOrder);
     if constexpr (PermutedRows)
-    {
-        AtomicV2::permute<8>(threatAndPPWeights, PackusOrder);
-        for (auto& blockWeights : psqWeights)
-            AtomicV2::permute<8>(blockWeights, PackusOrder);
-    }
+        AtomicV2::permute<8>(weights, PackusOrder);
 
     for (u32 s = 0; s < count; ++s)
         if (!expect(ArchitectureHash) || !stacks[s].read_parameters(stream))
@@ -1195,11 +977,7 @@ bool Network::save(std::ostream& stream, std::string_view description) const {
     auto file = std::make_unique<Network>(*this);
     AtomicV2::permute<16>(file->biases, InversePackusOrder);
     if constexpr (PermutedRows)
-    {
-        AtomicV2::permute<8>(file->threatAndPPWeights, InversePackusOrder);
-        for (auto& blockWeights : file->psqWeights)
-            AtomicV2::permute<8>(blockWeights, InversePackusOrder);
-    }
+        AtomicV2::permute<8>(file->weights, InversePackusOrder);
 
     for (u32 value : {FileVersion, NetworkHash, u32(description.size())})
         IO::write_little_endian(stream, value);
@@ -1213,11 +991,8 @@ bool Network::save(std::ostream& stream, std::string_view description) const {
     IO::write_little_endian(stream, FeatureTransformerHash);
     for (i16 bias : file->biases)
         IO::write_little_endian(stream, bias);
-    stream.write(reinterpret_cast<const char*>(file->threatAndPPWeights.data()),
-                 std::streamsize(file->threatAndPPWeights.size()));
-    for (const auto& blockWeights : file->psqWeights)
-        stream.write(reinterpret_cast<const char*>(blockWeights.data()),
-                     std::streamsize(blockWeights.size()));
+    stream.write(reinterpret_cast<const char*>(file->weights.data()),
+                 std::streamsize(file->weights.size()));
 
     for (u32 s = 0; s < storedStacks; ++s)
         if (!IO::write_little_endian(stream, ArchitectureHash)
@@ -1233,9 +1008,7 @@ usize Network::get_content_hash() const noexcept {
     usize hash = 0;
     hash_combine(hash, usize(NetworkHash));
     hash_combine(hash, get_raw_data_hash(biases));
-    hash_combine(hash, get_raw_data_hash(threatAndPPWeights));
-    for (const auto& blockWeights : psqWeights)
-        hash_combine(hash, get_raw_data_hash(blockWeights));
+    hash_combine(hash, get_raw_data_hash(weights));
     hash_combine(hash, get_raw_data_hash(fallback));
     for (u32 s = 0; s < storedStacks; ++s)
         hash_combine(hash, stacks[s].get_content_hash());

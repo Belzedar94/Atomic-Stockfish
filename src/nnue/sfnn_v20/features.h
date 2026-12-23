@@ -32,7 +32,7 @@ class Position;
 
 namespace Stockfish::Eval::NNUE::SFNNv20 {
 
-// All rows live in file order: threats, pawn pairs, piece-squares (3 blocks).
+// All rows live in one table, in file order: threats, pawn pairs, piece-squares.
 struct FullThreats {
     static constexpr u32       HashValue  = 0x2c41eaeau;
     static constexpr IndexType Dimensions = 59808;
@@ -45,27 +45,24 @@ struct PP3Wide {
     static constexpr IndexType Base       = FullThreats::Dimensions;
 };
 
-inline constexpr IndexType ThreatAndPPDimensions = FullThreats::Dimensions + PP3Wide::Dimensions;
-static_assert(ThreatAndPPDimensions < 65536);
-
 struct K32H3 {
     static constexpr u32       HashValue       = 0xab005cefu;
     static constexpr IndexType NumBlocks       = 3;
     static constexpr IndexType BlockDimensions = SQUARE_NB / 2 * 11 * SQUARE_NB;
     static constexpr IndexType Dimensions      = NumBlocks * BlockDimensions;
-    static constexpr IndexType Base            = ThreatAndPPDimensions;
+    static constexpr IndexType Base            = PP3Wide::Base + PP3Wide::Dimensions;
 };
-static_assert(K32H3::BlockDimensions < 65536);
 
 inline constexpr IndexType TotalDimensions = K32H3::Base + K32H3::Dimensions;
 
 // Weights of a feature.
 inline constexpr IndexType RowSize = 1024;
 
-// Compact 16-bit indices within a PSQ block (0..22527) or within the combined
-// threat + pawn-pair table (0..64367).
-using PsqIndexList    = ValueList<u16, 64>;
-using ThreatIndexList = ValueList<u16, 384>;
+// Active feature list for full refreshes, and compact list for 1-move deltas
+// (<= 128 threats + <= 30 pawn pairs + <= 10 piece-squares = 168 < 192).
+using ActiveIndexList = ValueList<IndexType, 384>;
+using ChangeIndexList = ValueList<IndexType, 192>;
+using PsqIndexList    = ValueList<IndexType, 64>;
 
 // One attack that a move creates or removes (upstream 32-bit layout).
 struct DirtyThreat {
@@ -86,12 +83,12 @@ struct DirtyThreat {
 };
 
 // Simultaneous blast removal emits no cancelling intermediate slider threats,
-// so 256 comfortably holds even a 10-piece explosion; overflow falls back to a
-// full refresh.
-inline constexpr usize DirtyThreatCapacity = 256;
+// so 128 comfortably holds real Atomic explosions while keeping AccumulatorState
+// compact; any overflow falls back to a full refresh.
+inline constexpr usize DirtyThreatCapacity = 128;
 
-// Metadata fields sit ahead of the 1 KB threat list so refresh/block checks
-// share one cache line with DirtyPiece.
+// Metadata fields sit ahead of the threat list so refresh/block checks share
+// one cache line with DirtyPiece.
 struct MoveDelta {
     std::array<u8, COLOR_NB>                    blockBefore;
     std::array<bool, COLOR_NB>                  kingExploded;
@@ -106,15 +103,8 @@ void undo_move_pieces(const DirtyPiece&             dp,
                       std::array<Piece, SQUARE_NB>& pieces,
                       Bitboard&                     pieceBB) noexcept;
 
-// Zero-copy 1-ply quiet move threat/pawn delta directly from `pos`.
-void compute_quiet_delta(const Position&   pos,
-                         const DirtyPiece& dp,
-                         u8                whiteBlock,
-                         u8                blackBlock,
-                         MoveDelta&        delta) noexcept;
-
 // The pieces of a position, on which moves are undone in a single pass to
-// extract exact threat and pawn-pair deltas without board copies.
+// extract exact threat and pawn-pair deltas without second board copies.
 class MoveBoard {
    public:
     explicit MoveBoard(const Position& pos) noexcept;
@@ -155,8 +145,7 @@ class MoveBoard {
 // 2: the opponent has a queen.
 u8 psq_block(const Position& pos, Color perspective) noexcept;
 
-// Block-local piece-square feature index (0..22527).
-u16 psq_local_index(Color perspective, Square s, Piece pc, Square ksq) noexcept;
+IndexType psq_index(Color perspective, Square s, Piece pc, Square ksq, u8 block) noexcept;
 
 bool requires_refresh(const DirtyPiece& dp,
                       const MoveDelta&  delta,
@@ -165,47 +154,46 @@ bool requires_refresh(const DirtyPiece& dp,
 
 // Active threat indices of the position (excluding pawn pairs, which use their
 // own Finny cache).
-void append_active_threats(Color perspective, const Position& pos, ThreatIndexList& active) noexcept;
+void append_active_threats(Color perspective, const Position& pos, ActiveIndexList& active) noexcept;
 
 // Pawn-pair indices changed between `before` and `after` for `perspective`.
 void append_changed_pairs(Color                                 perspective,
                           Square                                ksq,
                           const std::array<Bitboard, COLOR_NB>& before,
                           const std::array<Bitboard, COLOR_NB>& after,
-                          ThreatIndexList&                      removed,
-                          ThreatIndexList&                      added,
-                          const i8*                             thrWeights) noexcept;
+                          ActiveIndexList&                      removed,
+                          ActiveIndexList&                      added,
+                          const i8*                             weights) noexcept;
 
-// Threat + pawn-pair changes for one perspective (used by hybrid updates and
-// single-side updates).
+// Threat + pawn-pair changes for one perspective (used by hybrid updates).
 void append_changed_threats_and_pairs(Color             perspective,
                                       Square            ksq,
                                       const DirtyPiece& dp,
                                       const MoveDelta&  delta,
-                                      ThreatIndexList&  thrRemoved,
-                                      ThreatIndexList&  thrAdded,
-                                      const i8*         thrWeights) noexcept;
+                                      ChangeIndexList&  removed,
+                                      ChangeIndexList&  added,
+                                      const i8*         weights) noexcept;
 
-// Piece-square changes for one perspective, prefetching `psqBlockWeights`.
-void append_changed_psq(Color             perspective,
-                        Square            ksq,
-                        const DirtyPiece& dp,
-                        PsqIndexList&     psqRemoved,
-                        PsqIndexList&     psqAdded,
-                        const i8*         psqBlockWeights) noexcept;
+// Full feature changes (PSQ + threats + pawn pairs) for one perspective.
+void append_changed(Color             perspective,
+                    Square            ksq,
+                    u8                block,
+                    const DirtyPiece& dp,
+                    const MoveDelta&  delta,
+                    ChangeIndexList&  removed,
+                    ChangeIndexList&  added,
+                    const i8*         weights) noexcept;
 
-// Single-pass dual-perspective threat + pawn-pair + PSQ index extraction.
+// Single-pass dual-perspective PSQ + threat + pawn-pair index extraction.
 void append_changed_both(Square                                  whiteKsq,
                          Square                                  blackKsq,
+                         u8                                      whiteBlock,
+                         u8                                      blackBlock,
                          const DirtyPiece&                       dp,
                          const MoveDelta&                        delta,
-                         std::array<PsqIndexList, COLOR_NB>&     psqRemoved,
-                         std::array<PsqIndexList, COLOR_NB>&     psqAdded,
-                         std::array<ThreatIndexList, COLOR_NB>&  thrRemoved,
-                         std::array<ThreatIndexList, COLOR_NB>&  thrAdded,
-                         const i8*                               whitePsqWeights,
-                         const i8*                               blackPsqWeights,
-                         const i8*                               thrWeights) noexcept;
+                         std::array<ChangeIndexList, COLOR_NB>&  removed,
+                         std::array<ChangeIndexList, COLOR_NB>&  added,
+                         const i8*                               weights) noexcept;
 
 }  // namespace Stockfish::Eval::NNUE::SFNNv20
 
