@@ -66,12 +66,13 @@ class Network;
 struct AccumulatorState {
     alignas(CacheLineSize) std::array<std::array<i16, L1>, COLOR_NB> accumulation;
     std::array<bool, COLOR_NB> computed{};
+    bool                       hasDelta = false;
     DirtyPiece                 dirtyPiece;
     MoveDelta                  delta;
-    bool                       hasDelta = false;  // whether delta is filled
 };
 
-// Finny tables of the piece-squares, by block and king square.
+// Finny tables of the piece-squares (by block and king square) plus 4 pawn-pair
+// Finny cache entries (by perspective and king half of the board).
 struct AccumulatorCaches {
     struct alignas(CacheLineSize) Entry {
         std::array<i16, L1>          accumulation;
@@ -79,10 +80,16 @@ struct AccumulatorCaches {
         Bitboard                     pieceBB;
     };
 
+    struct alignas(CacheLineSize) PairEntry {
+        std::array<i16, L1>            accumulation;
+        std::array<Bitboard, COLOR_NB> pawns;
+    };
+
     explicit AccumulatorCaches(const Network& network) { clear(network); }
     void clear(const Network& network);
 
     std::array<std::array<std::array<Entry, COLOR_NB>, SQUARE_NB>, K32H3::NumBlocks> entries;
+    std::array<std::array<PairEntry, 2>, COLOR_NB>                                   pairs;
 };
 
 class AccumulatorStack {
@@ -98,13 +105,51 @@ class AccumulatorStack {
     void evaluate(const Position& pos, const Network& network, AccumulatorCaches& caches) noexcept;
 
    private:
-    // Fills the deltas that evaluating pos needs.
-    void prepare_deltas(const Position& pos) noexcept;
+    void prepare_deltas(const Position& pos, u8 whiteBlock, u8 blackBlock, bool canHybrid) noexcept;
+
+    usize find_last_usable(Color perspective, u8 targetBlock, usize startIdx) const noexcept;
+
+    void forward_update_range(Color          perspective,
+                              Square         ksq,
+                              u8             block,
+                              const Network& network,
+                              usize          begin,
+                              usize          end) noexcept;
+
+    void backward_update_range(Color          perspective,
+                               Square         ksq,
+                               u8             block,
+                               const Network& network,
+                               usize          end) noexcept;
+
+    void forward_update_both(const Position& pos,
+                             const Network&  network,
+                             usize           whiteBegin,
+                             usize           blackBegin,
+                             u8              whiteBlock,
+                             u8              blackBlock) noexcept;
+
+    bool try_hybrid_update(Color              perspective,
+                           const Position&    pos,
+                           const Network&     network,
+                           AccumulatorCaches& caches,
+                           usize              idx,
+                           u8                 block,
+                           bool               canHybrid) noexcept;
+
+    void refresh_side(Color              perspective,
+                      const Position&    pos,
+                      const Network&     network,
+                      AccumulatorCaches& caches,
+                      u8                 block) noexcept;
 
     void evaluate_side(Color              perspective,
                        const Position&    pos,
                        const Network&     network,
-                       AccumulatorCaches& caches) noexcept;
+                       AccumulatorCaches& caches,
+                       usize              lastUsable,
+                       u8                 block,
+                       bool               canHybrid) noexcept;
 
     std::array<AccumulatorState, MaxSize> accumulators;
     usize                                 size = 1;
@@ -125,6 +170,13 @@ class Network {
     [[nodiscard]] usize       get_content_hash() const noexcept;
     [[nodiscard]] std::string shape() const;
 
+    [[nodiscard]] const i8* threat_and_pp_weights() const noexcept {
+        return threatAndPPWeights.data();
+    }
+    [[nodiscard]] const i8* psq_weights(u8 block) const noexcept {
+        return psqWeights[block].data();
+    }
+
     [[nodiscard]] RawNetworkOutput
     evaluate_raw(const Position& pos, AccumulatorStack& stack, AccumulatorCaches& caches) const;
     [[nodiscard]] NetworkOutput
@@ -141,9 +193,12 @@ class Network {
                    TransformedFeatureType* output,
                    AtomicV2::NNZInfo<L1>&  nnzInfo) const;
 
-    // In file order: threats, pawn pairs, piece-squares.
+    // Split into threat+PP weights (64368 rows) and 3 PSQ block slices (22528
+    // rows each) so all feature index lists fit in 16-bit integers.
     alignas(CacheLineSize) std::array<i16, L1> biases;
-    alignas(CacheLineSize) std::array<i8, usize(TotalDimensions) * L1> weights;
+    alignas(CacheLineSize) std::array<i8, usize(ThreatAndPPDimensions) * L1> threatAndPPWeights;
+    alignas(CacheLineSize)
+      std::array<std::array<i8, usize(K32H3::BlockDimensions) * L1>, K32H3::NumBlocks> psqWeights;
 
     std::array<NetworkArchitecture, RawLayerStacks> stacks;
     std::array<u16, RawLayerStacks>                 fallback;  // the raw stack used instead

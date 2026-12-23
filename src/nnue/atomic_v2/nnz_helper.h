@@ -26,7 +26,7 @@ template<usize Dimensions>
 struct NNZInfo {
 #if defined(USE_AVX512)
     unsigned count = 0;
-    u16      nnz[Dimensions / 4]{};
+    alignas(64) u16 nnz[Dimensions / 4];
 
     #ifdef USE_AVX512ICL
     alignas(64) static constexpr auto Indices = []() {
@@ -101,7 +101,7 @@ struct NNZInfo {
         }
     }
 #else
-    alignas(8) u8 bitset[(Dimensions + 31) / 32]{};
+    alignas(8) u8 bitset[(Dimensions + 31) / 32];
 
     struct Cursor {
         u8* out;
