@@ -126,6 +126,9 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     // ignored and UCI_Variant remains fixed to atomic.
     options.add("VariantPath", Option(""));
 
+    // For AtomicDB's workers only: see UCIEngine::set_cp_unit().
+    options.add("AtomicDB Eval Scale", Option(false));
+
     options.add(  //
       "SyzygyPath", Option("", [](const Option& o) {
           Tablebases::init(o);
@@ -278,7 +281,8 @@ bool Engine::verify_network() const {
     if (!network->verify(onVerifyNetwork, networkFile, file))
         return false;
 
-    UCIEngine::set_cp_unit(network->backend() == NN::NetworkBackend::AtomicSFNNv20);
+    UCIEngine::set_cp_unit(options["AtomicDB Eval Scale"]
+                           && network->backend() == NN::NetworkBackend::AtomicSFNNv20);
 
     auto statuses = network.get_status_and_errors();
     for (usize i = 0; i < statuses.size(); ++i)
