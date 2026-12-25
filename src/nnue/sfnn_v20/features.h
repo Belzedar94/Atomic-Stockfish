@@ -58,76 +58,83 @@ inline constexpr IndexType TotalDimensions = K32H3::Base + K32H3::Dimensions;
 // Weights of a feature.
 inline constexpr IndexType RowSize = 1024;
 
-// Threats and pawn pairs of a crowded position, with room to spare.
-using IndexList = ValueList<IndexType, 384>;
+// Active feature list for full refreshes, and compact list for 1-move deltas
+// (<= 128 threats + <= 30 pawn pairs + <= 10 piece-squares = 168 < 192).
+using ActiveIndexList = ValueList<IndexType, 384>;
+using ChangeIndexList = ValueList<IndexType, 192>;
+using PsqIndexList    = ValueList<IndexType, 64>;
 
-// One attack that a move creates or removes (upstream layout).
+// One attack that a move creates or removes (upstream 32-bit layout).
 struct DirtyThreat {
     DirtyThreat() = default;
     DirtyThreat(Piece pc, Piece threatenedPc, Square pcSq, Square threatenedSq, bool add) :
         data((u32(add) << 31) | (u32(pc) << 20) | (u32(threatenedPc) << 16)
              | (u32(threatenedSq) << 8) | u32(pcSq)) {}
 
-    Piece  pc() const { return Piece(data >> 20 & 0xf); }
-    Piece  threatened_pc() const { return Piece(data >> 16 & 0xf); }
-    Square threatened_sq() const { return Square(data >> 8 & 0xff); }
-    Square pc_sq() const { return Square(data & 0xff); }
-    bool   add() const { return data >> 31; }
+    u32    raw() const noexcept { return data; }
+    Piece  pc() const noexcept { return Piece((data >> 20) & 0xf); }
+    Piece  threatened_pc() const noexcept { return Piece((data >> 16) & 0xf); }
+    Square threatened_sq() const noexcept { return Square((data >> 8) & 0xff); }
+    Square pc_sq() const noexcept { return Square(data & 0xff); }
+    bool   add() const noexcept { return data >> 31; }
 
    private:
     u32 data;
 };
 
-// Placing or removing one piece changes at most 8 outgoing, 16 incoming and 8
-// discovered threats (upstream bound). A capture whose list could overflow
-// refreshes the accumulator instead.
-inline constexpr usize MaxThreatsPerPiece  = 32;
-inline constexpr usize DirtyThreatCapacity = 160;
+// Simultaneous blast removal emits no cancelling intermediate slider threats,
+// so 128 comfortably holds real Atomic explosions while keeping AccumulatorState
+// compact; any overflow falls back to a full refresh.
+inline constexpr usize DirtyThreatCapacity = 128;
 
-// What a move changed besides the DirtyPiece itself.
+// Metadata fields sit ahead of the threat list so refresh/block checks share
+// one cache line with DirtyPiece.
 struct MoveDelta {
-    ValueList<DirtyThreat, DirtyThreatCapacity> threats;
-    std::array<Bitboard, COLOR_NB>              pawnsBefore, pawnsAfter;
-    std::array<bool, COLOR_NB>                  blockChanged;
+    std::array<u8, COLOR_NB>                    blockBefore;
+    std::array<bool, COLOR_NB>                  kingExploded;
     bool                                        refresh;
+    std::array<Bitboard, COLOR_NB>              pawnsBefore;
+    ValueList<DirtyThreat, DirtyThreatCapacity> threats;
 };
 
-std::array<Piece, SQUARE_NB> pieces_of(const Position& pos);
+std::array<Piece, SQUARE_NB> pieces_of(const Position& pos) noexcept;
 
-// The pieces of a position, on which the moves that led to it can be undone,
-// to find what each of them changed.
+void undo_move_pieces(const DirtyPiece&             dp,
+                      std::array<Piece, SQUARE_NB>& pieces,
+                      Bitboard&                     pieceBB) noexcept;
+
+// The pieces of a position, on which moves are undone in a single pass to
+// extract exact threat and pawn-pair deltas without second board copies.
 class MoveBoard {
    public:
-    explicit MoveBoard(const Position& pos);
+    explicit MoveBoard(const Position& pos) noexcept;
 
-    void undo(const DirtyPiece& dp);
+    void undo(const DirtyPiece& dp) noexcept;
 
-    // Undoes the move and fills delta with what it had changed.
-    void undo(const DirtyPiece& dp, MoveDelta& delta);
+    // Undoes the move in one pass and fills delta with what it had changed.
+    void undo(const DirtyPiece& dp, MoveDelta& delta) noexcept;
 
    private:
-    Bitboard pieces() const { return byType[ALL_PIECES]; }
-    Bitboard pieces(PieceType pt) const { return byType[pt]; }
+    Bitboard pieces() const noexcept { return byType[ALL_PIECES]; }
+    Bitboard pieces(PieceType pt) const noexcept { return byType[pt]; }
     template<typename... PieceTypes>
-    Bitboard pieces(PieceType pt, PieceTypes... pts) const {
+    Bitboard pieces(PieceType pt, PieceTypes... pts) const noexcept {
         return byType[pt] | pieces(pts...);
     }
-    Bitboard pieces(Color c, PieceType pt) const { return byColor[c] & byType[pt]; }
+    Bitboard pieces(Color c, PieceType pt) const noexcept { return byColor[c] & byType[pt]; }
 
-    IndexType psq_block(Color perspective) const;
+    u8 psq_block(Color perspective) const noexcept;
 
-    void put(Piece pc, Square s);
-    void remove(Square s);
+    void put(Piece pc, Square s) noexcept;
+    void remove(Square s) noexcept;
 
-    // The same, noting the threats that appear and disappear.
-    void put(Piece pc, Square s, MoveDelta& delta);
-    void remove(Square s, MoveDelta& delta);
-    void move(Square from, Square to, MoveDelta& delta);
     void update_threats(Piece      pc,
-                        bool       putPiece,
+                        bool       addThreats,
                         Square     s,
                         MoveDelta& delta,
-                        Bitboard   noRaysContaining = ~Bitboard(0)) const;
+                        Bitboard   noRaysContaining = ~Bitboard(0)) noexcept;
+
+    void remove_blast_threats(Bitboard exploded, MoveDelta& delta) noexcept;
 
     std::array<Piece, SQUARE_NB>        board;
     std::array<Bitboard, PIECE_TYPE_NB> byType;
@@ -136,25 +143,57 @@ class MoveBoard {
 
 // 0: no rook or queen on the board, 1: some, but the opponent has no queen,
 // 2: the opponent has a queen.
-IndexType psq_block(const Position& pos, Color perspective);
+u8 psq_block(const Position& pos, Color perspective) noexcept;
 
-IndexType psq_index(Color perspective, Square s, Piece pc, Square ksq, IndexType block);
+IndexType psq_index(Color perspective, Square s, Piece pc, Square ksq, u8 block) noexcept;
 
-bool requires_refresh(const DirtyPiece& dp, const MoveDelta& delta, Color perspective);
+bool requires_refresh(const DirtyPiece& dp,
+                      const MoveDelta&  delta,
+                      Color             perspective,
+                      u8                blockAfter) noexcept;
 
-// Threats and pawn pairs of the position.
-void append_active(Color perspective, const Position& pos, IndexList& active);
+// Active threat indices of the position (excluding pawn pairs, which use their
+// own Finny cache).
+void append_active_threats(Color perspective, const Position& pos, ActiveIndexList& active) noexcept;
 
-// Every row that the move removes and adds, piece-squares included. The rows of
-// weights are only prefetched.
+// Pawn-pair indices changed between `before` and `after` for `perspective`.
+void append_changed_pairs(Color                                 perspective,
+                          Square                                ksq,
+                          const std::array<Bitboard, COLOR_NB>& before,
+                          const std::array<Bitboard, COLOR_NB>& after,
+                          ActiveIndexList&                      removed,
+                          ActiveIndexList&                      added,
+                          const i8*                             weights) noexcept;
+
+// Threat + pawn-pair changes for one perspective (used by hybrid updates).
+void append_changed_threats_and_pairs(Color             perspective,
+                                      Square            ksq,
+                                      const DirtyPiece& dp,
+                                      const MoveDelta&  delta,
+                                      ChangeIndexList&  removed,
+                                      ChangeIndexList&  added,
+                                      const i8*         weights) noexcept;
+
+// Full feature changes (PSQ + threats + pawn pairs) for one perspective.
 void append_changed(Color             perspective,
                     Square            ksq,
-                    IndexType         block,
+                    u8                block,
                     const DirtyPiece& dp,
                     const MoveDelta&  delta,
-                    IndexList&        removed,
-                    IndexList&        added,
-                    const i8*         weights);
+                    ChangeIndexList&  removed,
+                    ChangeIndexList&  added,
+                    const i8*         weights) noexcept;
+
+// Single-pass dual-perspective PSQ + threat + pawn-pair index extraction.
+void append_changed_both(Square                                  whiteKsq,
+                         Square                                  blackKsq,
+                         u8                                      whiteBlock,
+                         u8                                      blackBlock,
+                         const DirtyPiece&                       dp,
+                         const MoveDelta&                        delta,
+                         std::array<ChangeIndexList, COLOR_NB>&  removed,
+                         std::array<ChangeIndexList, COLOR_NB>&  added,
+                         const i8*                               weights) noexcept;
 
 }  // namespace Stockfish::Eval::NNUE::SFNNv20
 

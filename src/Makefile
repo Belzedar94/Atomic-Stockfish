@@ -107,10 +107,10 @@ SRCS = atomic_init.cpp attacks.cpp benchmark.cpp bitboard.cpp evaluate.cpp main.
 	misc.cpp movegen.cpp movepick.cpp position.cpp \
 	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp uci_move.cpp ucioption.cpp xboard.cpp tune.cpp syzygy/tbprobe.cpp \
 	api/atomic_notation.cpp api/atomic_outcome.cpp \
+	nnue/sfnn_v20/sfnn_v20_features.cpp nnue/sfnn_v20/sfnn_v20_network.cpp \
 	nnue/nnue_accumulator.cpp nnue/nnue_misc.cpp nnue/nnue_dispatcher.cpp nnue/network.cpp \
 	nnue/atomic_v2/atomic_v2_accumulator.cpp nnue/atomic_v2/atomic_v2_network.cpp \
 	nnue/features/half_ka_v2_atomic.cpp \
-	nnue/sfnn_v20/sfnn_v20_features.cpp nnue/sfnn_v20/sfnn_v20_network.cpp \
 	engine.cpp score.cpp memory.cpp
 
 OTHER_SRCS = universal/entry_x86.cpp universal/entry_arm64.cpp universal/entry_riscv64.cpp universal/nnue_embed.cpp
