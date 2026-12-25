@@ -29,11 +29,11 @@ class Position;
 
 namespace Eval {
 
-// Legacy Atomic V1 networks are selected by their header and architecture, not
-// by a Stockfish-style filename hash. The default network is published as a
+// A network's format is recognised by its header and architecture, not by its
+// file name. The default network is published as a
 // release asset of this repository; `make build` and `make profile-build` fetch
 // it (NNUE_NET_* in src/Makefile, which must name this file) and embed it.
-#define EvalFileDefaultName "atomic-ft5-0p8B.nnue"
+#define EvalFileDefaultName "atomic-a3e16ec61fc6.nnue"
 
 // Atomic-Stockfish evaluates with NNUE only. True is the playing mode; Pure is
 // the raw network result reserved for data generation.

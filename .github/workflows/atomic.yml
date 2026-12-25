@@ -24,11 +24,10 @@ env:
 jobs:
   # The one job that tests the engine OpenBench and the AtomicDB workers run:
   # the default build with the network `make net` fetches, its bench signature
-  # against the `Bench:` line of the commit history, the LegacyAtomicV1
-  # incremental-accumulator gate with that same network, and a fixed-node
-  # battery of proven mates.
+  # against the `Bench:` line of the commit history, its incremental
+  # accumulators against fresh ones, and a fixed-node battery of proven mates.
   production:
-    name: Production engine (make net, bench, V1 incremental, mates)
+    name: Production engine (make net, bench, nnuecheck, mates)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -55,12 +54,11 @@ jobs:
       - name: Bench signature
         working-directory: src
         run: ../tests/signature.sh "$benchref"
-      - name: LegacyAtomicV1 incremental gate with the default network
+      - name: Incremental accumulators of the default network against fresh ones
         working-directory: src
         run: |
-          net=$(sed -n 's/^.define EvalFileDefaultName "\([^"]*\)".*/\1/p' evaluate.h)
-          make -j4 ARCH=x86-64-avx2 atomic-nnue-incremental-tests \
-            ATOMIC_NNUE_TEST_NET="$net" ATOMIC_NNUE_TEST_MODE=release
+          printf 'nnuecheck 300\nquit\n' | ./atomic-stockfish | tee nnuecheck.log
+          grep -q 'mismatches 0 OK' nnuecheck.log
       - name: Proven-mate battery at fixed nodes
         run: >-
           python3 tests/atomic_mate_battery.py

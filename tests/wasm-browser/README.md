@@ -248,7 +248,8 @@ Nothing is downloaded before `initialize`: creating the worker fetches only
 6. deletes the file. After that the network exists once, inside WASM memory,
    and the worker holds no JavaScript copy.
 
-The reference network is the engine's default, `atomic-ft5-0p8B.nnue`
+The reference network is `atomic-ft5-0p8B.nnue`, the engine's default until
+December 2026; the current default is 138 MB and has not been tried here
 (47,721,376 bytes, SHA-256
 `c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807`).
 Legacy Atomic V1 (`0x7AF32F20`) and AtomicNNUEV2 (`0xA70C0002`) networks are

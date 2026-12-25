@@ -70,7 +70,7 @@ def test_default_profiles_require_the_frozen_signature(
         ("release", 1_000_000, 1_024, "ABB9ABA40E8C27B1"),
     ),
 )
-def test_default_network_has_its_own_frozen_signature(
+def test_last_v1_default_network_has_its_own_frozen_signature(
     mode: str, operations: int, interval: int, signature: str
 ):
     output = sentinel(mode=mode, requested=operations, signature=signature)
@@ -80,7 +80,7 @@ def test_default_network_has_its_own_frozen_signature(
             mode=mode,
             operations=operations,
             full_refresh_interval=interval,
-            net_sha256=WRAPPER.DEFAULT_NET_SHA256,
+            net_sha256=WRAPPER.LAST_DEFAULT_NET_SHA256,
         )
         == signature
     )
@@ -91,11 +91,6 @@ def test_default_network_has_its_own_frozen_signature(
             operations=operations,
             full_refresh_interval=interval,
         )
-
-
-def test_default_network_matches_the_makefile_pin():
-    makefile = (ROOT / "src" / "Makefile").read_text(encoding="utf-8")
-    assert f"NNUE_NET_SHA256 = {WRAPPER.DEFAULT_NET_SHA256}" in makefile
 
 
 def test_zero_exit_unknown_command_is_not_a_pass():

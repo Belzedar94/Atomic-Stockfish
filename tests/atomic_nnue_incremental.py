@@ -21,10 +21,10 @@ from pathlib import Path
 
 # run3b (atomic_run3b_e202_l05.nnue), the historical frozen reference network.
 FROZEN_NET_SHA256 = "99dc67eabf26a64faeeca3a88b4c38597a840b8d4a874b9f2cf658c6f92a04a6"
-# atomic-ft3b-1p2B.nnue, the previous default network.
+# atomic-ft3b-1p2B.nnue, the default network before ft5.
 PREVIOUS_NET_SHA256 = "a32645ea6749c2500119bd53b55cc5baf2f6c502659f247e5e5ca4f26ea48e29"
-# atomic-ft5-0p8B.nnue, the default network `make net` fetches and embeds.
-DEFAULT_NET_SHA256 = "c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807"
+# atomic-ft5-0p8B.nnue, the last default network in this format.
+LAST_DEFAULT_NET_SHA256 = "c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807"
 DEFAULT_PROFILES = {
     "smoke": (4_096, 1),
     "release": (1_000_000, 1_024),
@@ -32,7 +32,7 @@ DEFAULT_PROFILES = {
 NETWORK_SIGNATURES = {
     FROZEN_NET_SHA256: {"smoke": "19E8861831B56D9C", "release": "45DC29429E82D791"},
     PREVIOUS_NET_SHA256: {"smoke": "D2435BAB186A1AB9", "release": "F55B90BD6F9F3598"},
-    DEFAULT_NET_SHA256: {"smoke": "14EB396B2A915620", "release": "ABB9ABA40E8C27B1"},
+    LAST_DEFAULT_NET_SHA256: {"smoke": "14EB396B2A915620", "release": "ABB9ABA40E8C27B1"},
 }
 FINAL_SENTINEL_RE = re.compile(
     r"^LegacyAtomicV1 incremental gate passed: "

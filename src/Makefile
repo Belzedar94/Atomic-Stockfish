@@ -77,8 +77,8 @@ BINDIR = $(PREFIX)/bin
 ### together with EvalFileDefaultName whenever the default network changes
 ### (tests/python/test_default_net_contract.py checks that they agree).
 NNUE_NET_NAME   := $(shell sed -n 's/^.define EvalFileDefaultName "\([^"]*\)".*/\1/p' evaluate.h)
-NNUE_NET_TAG    = net-ft5-0p8B
-NNUE_NET_SHA256 = c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807
+NNUE_NET_TAG    = net-varifish-a3e16ec61fc6
+NNUE_NET_SHA256 = a3e16ec61fc6ade217b5dbf015b664ef6bd0cbf333536d2fae31787a7a4d2d7e
 NNUE_NET_URL    = https://github.com/Belzedar94/Atomic-Stockfish/releases/download/$(NNUE_NET_TAG)/$(NNUE_NET_NAME)
 NET_SH_ENV      = NET_NAME='$(NNUE_NET_NAME)' NET_URL='$(NNUE_NET_URL)' \
 		NET_SHA256='$(NNUE_NET_SHA256)' EVALFILE='$(EVALFILE)'
@@ -2052,7 +2052,7 @@ endif  # UNIVERSAL_BUILD
 # which drop it, so the binary came out without the network and failed its
 # bench once OpenBench moved it (a clang 23 worker, 27-Oct-2026).
 
-OPENBENCH_NET = atomic-ft5-0p8B.nnue
+OPENBENCH_NET = atomic-a3e16ec61fc6.nnue
 
 ifeq ($(OS),Windows_NT)
     OPENBENCH_COMP = mingw
