@@ -608,12 +608,13 @@ std::string UCIEngine::format_score(const Score& s) {
 // Turns a Value to an integer centipawn number,
 // without treatment of mate and similar special scores.
 int UCIEngine::to_cp(Value v, const Position& pos) {
-    // Legacy Atomic V1 uses Fairy-Stockfish's fixed pawn normalization. The
+    // Legacy Atomic V1 uses Fairy-Stockfish's fixed pawn normalization, and
+    // set_cp_unit() brings an SFNNv20 network to the same scale. The
     // orthodox Stockfish WDL fit is neither calibrated nor meaningful here.
     // Widen before multiplying so the diagnostic contribution table stays
     // defined for every trace component, with the historical truncation.
     (void) pos;
-    return int(i64(100) * int(v) / PawnValue);
+    return int(i64(100) * int(v) / cpUnit.load(std::memory_order_relaxed));
 }
 
 std::string UCIEngine::wdl(Value v, const Position& pos) {
