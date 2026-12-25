@@ -11,6 +11,7 @@ nodestime
 UCI_Chess960
 UCI_Variant
 VariantPath
+AtomicDB Eval Scale
 SyzygyPath
 SyzygyProbeDepth
 Syzygy50MoveRule
