@@ -42,6 +42,7 @@
 #include "shm.h"
 #include "syzygy/tbprobe.h"
 #include "types.h"
+#include "uci.h"
 #include "uci_move.h"
 #include "ucioption.h"
 
@@ -276,6 +277,8 @@ bool Engine::verify_network() const {
     const auto file = path_from_utf8(std::string(options["EvalFile"]));
     if (!network->verify(onVerifyNetwork, networkFile, file))
         return false;
+
+    UCIEngine::set_cp_unit(network->backend() == NN::NetworkBackend::AtomicSFNNv20);
 
     auto statuses = network.get_status_and_errors();
     for (usize i = 0; i < statuses.size(); ++i)

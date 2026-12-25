@@ -19,6 +19,7 @@
 #ifndef UCI_H_INCLUDED
 #define UCI_H_INCLUDED
 
+#include <atomic>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -45,6 +46,12 @@ class UCIEngine {
     bool execute(std::string_view command);
 
     static int         to_cp(Value v, const Position& pos);
+    // The internal value printed as one pawn. An SFNNv20 network gives values about
+    // 1.4 times those of the Legacy Atomic V1 networks for the same position, so its
+    // pawn is worth 1.4 times as much and printed evals keep one meaning.
+    static void set_cp_unit(bool sfnnv20) {
+        cpUnit.store(sfnnv20 ? PawnValue * 7 / 5 : PawnValue, std::memory_order_relaxed);
+    }
     static std::string format_score(const Score& s);
     // Compatibility wrappers. New protocol/binding code should include
     // uci_move.h and call the Engine/Search-independent UCI namespace.
@@ -59,6 +66,8 @@ class UCIEngine {
     auto& engine_options() { return engine.get_options(); }
 
    private:
+    static inline std::atomic<int> cpUnit{PawnValue};
+
     Engine      engine;
     CommandLine cli;
 
