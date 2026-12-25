@@ -49,7 +49,7 @@ def test_openbench_forwards_worker_output_and_compiler_to_the_native_pgo_build()
 
 
 def test_openbench_embeds_the_authenticated_network_under_the_canonical_name():
-    assert "OPENBENCH_NET = atomic-ft5-0p8B.nnue" in OPENBENCH
+    assert "OPENBENCH_NET = atomic-a3e16ec61fc6.nnue" in OPENBENCH
     assert 'cp "$(EVALFILE)" "$(OPENBENCH_NET).tmp"' in OPENBENCH
     assert 'mv "$(OPENBENCH_NET).tmp" "$(OPENBENCH_NET)"' in OPENBENCH
     assert "-DATOMIC_NNUE_EMBEDDING" in OPENBENCH

@@ -79,12 +79,13 @@ like any value outside the list, it is ignored and NNUE stays on.
 
 An incompatible or missing network stops `go`, `bench` and `eval` with an
 explicit error, and `go` answers `bestmove (none)`; `go perft` needs no
-network. The default network (`EvalFileDefaultName`) is `atomic-ft5-0p8B.nnue`,
+network. The default network (`EvalFileDefaultName`) is `atomic-a3e16ec61fc6.nnue`,
 identified by SHA-256
-`C8E590D82EFC3D29DFEBA37323EFD5FB094744E3561A07D58D9780C5C05DB807` and published
+`A3E16EC61FC6ADE217B5DBF015B664EF6BD0CBF333536D2FAE31787A7A4D2D7E` and published
 as the asset of the
-[`net-ft5-0p8B`](https://github.com/Belzedar94/Atomic-Stockfish/releases/tag/net-ft5-0p8B)
-release. The frozen development reference used by the validation gates remains
+[`net-varifish-a3e16ec61fc6`](https://github.com/Belzedar94/Atomic-Stockfish/releases/tag/net-varifish-a3e16ec61fc6)
+release. It is the Atomic network of [Varifish](https://github.com/aiorla/varifish)
+0.9.0, trained by aiorla. The frozen development reference used by the validation gates remains
 `atomic_run3b_e202_l05.nnue`, identified by SHA-256
 `99DC67EABF26A64FAEECA3A88B4C38597A840B8D4A874B9F2CF658C6F92A04A6`.
 Neither file is committed to this repository.
@@ -196,8 +197,8 @@ The full Node UCI/NNUE WebAssembly build is documented in
 Every pull request runs `.github/workflows/atomic.yml`. Its "Production
 engine" job tests what OpenBench and the AtomicDB workers run: the default
 build with the network `make net` fetches, its bench against the `Bench:` line
-of the commit history (`tests/signature.sh`), the LegacyAtomicV1
-incremental-accumulator gate with that network, and a fixed-node battery of
+of the commit history (`tests/signature.sh`), its incremental
+accumulators against fresh ones (`nnuecheck`), and a fixed-node battery of
 proven mates (`tests/atomic_mate_battery.py`). The other jobs cover the rules,
 the data generator and its OpenBench bundle, sanitizers, Valgrind, the bindings
 and the WebAssembly builds.
