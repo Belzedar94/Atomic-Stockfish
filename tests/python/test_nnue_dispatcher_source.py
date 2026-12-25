@@ -37,13 +37,14 @@ def workflow_job(workflow: str, job: str) -> str:
 def test_dual_backend_facade_is_a_tagged_inline_union_without_indirection():
     dispatcher = compact(HEADER)
     assert (
-        "enum class NetworkBackend : u8 { LegacyAtomicV1, AtomicNNUEV2 };"
+        "enum class NetworkBackend : u8 { LegacyAtomicV1, AtomicNNUEV2, AtomicSFNNv20 };"
         in dispatcher
     )
-    assert "inline constexpr usize NetworkBackendCount = 2;" in dispatcher
-    assert "static_assert(NetworkBackendCount == 2);" in dispatcher
+    assert "inline constexpr usize NetworkBackendCount = 3;" in dispatcher
+    assert "static_assert(NetworkBackendCount == 3);" in dispatcher
     assert "LegacyAtomicV1::Network legacy;" in dispatcher
     assert "AtomicV2::Network atomicV2;" in dispatcher
+    assert "SFNNv20::Network sfnnV20;" in dispatcher
     assert "NetworkBackend backend_" in HEADER
     assert "atomic_v3" not in HEADER
     assert "AtomicV3" not in SOURCE
@@ -83,6 +84,7 @@ def test_hot_dispatch_selects_matching_network_accumulator_pairs():
     assert HEADER.count("assert(backend_ == accumulator.backend_);") == 3
     assert "storage_.legacy.evaluate_raw" in HEADER
     assert "storage_.atomicV2.evaluate_raw" in HEADER
+    assert "storage_.sfnnV20.evaluate_raw" in HEADER
     assert "storage_.legacy.trace_evaluate" in HEADER
     assert "storage_.atomicV2.trace_evaluate" in HEADER
 
@@ -204,7 +206,8 @@ def test_failed_load_keeps_live_metadata_and_reports_all_accepted_backends():
     assert "EvalFile candidateFile{std::nullopt, \"\"};" in dispatcher
     assert "if (candidateFile.current != requested) return false;" in dispatcher
     assert "evalFile = std::move(candidateFile);" in dispatcher
-    assert "compatible Legacy Atomic V1 or AtomicNNUEV2 " in SOURCE
+    assert "compatible Legacy Atomic V1, AtomicNNUEV2 or Atomic " in SOURCE
+    assert "NNUE evaluation using Atomic SFNNv20 " in SOURCE
     assert "NNUE evaluation using AtomicNNUEV2" in SOURCE
     assert '"Legacy Atomic V1 "' in SOURCE
 
@@ -265,7 +268,7 @@ def test_search_and_trace_share_wide_clamped_nnue_conversion():
     trace = evaluation[evaluation.index("std::string Eval::trace") :]
 
     call = "Detail::atomic_nnue_value_from_raw(rawPsqt, rawPositional)"
-    assert evaluation.count(call) == 3
+    assert evaluation.count(call) == 4
     assert call in trace
     assert "i64(rawPsqt) + i64(rawPositional)" in helpers
     assert "std::clamp(scaled, Minimum, Maximum)" in helpers

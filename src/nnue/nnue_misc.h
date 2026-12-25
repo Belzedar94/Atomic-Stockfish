@@ -54,6 +54,7 @@ struct NnueEvalTrace {
     Value positional[LayerStacks];
     Value total[LayerStacks];
     usize correctBucket;
+    usize shownBuckets = LayerStacks;
 };
 
 class AnyAccumulator;

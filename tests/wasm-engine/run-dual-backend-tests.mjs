@@ -279,7 +279,7 @@ async function main() {
     assert.match(rejection, /bestmove \(none\)/);
     assert.match(
       rejection,
-      /compatible Legacy Atomic V1 or AtomicNNUEV2/,
+      /compatible Legacy Atomic V1, AtomicNNUEV2 or Atomic SFNNv20/,
     );
 
     const rollbackExport = path.join(temp, 'rollback-export.nnue');

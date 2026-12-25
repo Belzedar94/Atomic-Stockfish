@@ -267,6 +267,15 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 }
 
 
+std::string_view Network::embedded_file() noexcept {
+#ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
+    if (gEmbeddedNNUEData == nullptr)  // failed embedded load
+        return {};
+#endif
+    return {reinterpret_cast<const char*>(gEmbeddedNNUEData), usize(gEmbeddedNNUESize)};
+}
+
+
 void Network::load_internal(EvalFile& evalFile) {
     // C++ way to prepare a buffer for a memory stream
     class MemoryBuffer: public std::basic_streambuf<char> {

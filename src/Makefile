@@ -107,6 +107,7 @@ SRCS = atomic_init.cpp attacks.cpp benchmark.cpp bitboard.cpp evaluate.cpp main.
 	misc.cpp movegen.cpp movepick.cpp position.cpp \
 	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp uci_move.cpp ucioption.cpp xboard.cpp tune.cpp syzygy/tbprobe.cpp \
 	api/atomic_notation.cpp api/atomic_outcome.cpp \
+	nnue/sfnn_v20/sfnn_v20_features.cpp nnue/sfnn_v20/sfnn_v20_network.cpp \
 	nnue/nnue_accumulator.cpp nnue/nnue_misc.cpp nnue/nnue_dispatcher.cpp nnue/network.cpp \
 	nnue/atomic_v2/atomic_v2_accumulator.cpp nnue/atomic_v2/atomic_v2_network.cpp \
 	nnue/features/half_ka_v2_atomic.cpp \
@@ -122,6 +123,7 @@ HEADERS = atomic_init.h atomic_version.h attacks.h benchmark.h bitboard.h evalua
 		nnue/atomic_v2/network.h nnue/atomic_v2/nnz_helper.h \
 		nnue/atomic_v2/layers/affine_transform_sparse_input.h \
 		nnue/atomic_v2/layers/sqr_clipped_relu.h \
+		nnue/sfnn_v20/features.h nnue/sfnn_v20/network.h \
 		nnue/layers/affine_transform.h nnue/layers/clipped_relu.h nnue/nnue_accumulator.h \
 		nnue/nnue_architecture.h nnue/nnue_common.h nnue/nnue_dispatcher.h nnue/nnue_feature_transformer.h nnue/simd.h \
 		position.h search.h syzygy/tbprobe.h thread.h thread_win32_osx.h timeman.h \
@@ -239,7 +241,7 @@ ATOMIC_NNUE_V2_TEST_NET ?= ../build/atomic-v2-diagnostic-dense.nnue
 ATOMIC_NNUE_V2_OPERATIONS ?= 4096
 ATOMIC_NNUE_V2_REFRESH_INTERVAL ?= 1
 
-VPATH = api:syzygy:nnue:nnue/features:nnue/atomic_v2
+VPATH = api:syzygy:nnue:nnue/features:nnue/atomic_v2:nnue/sfnn_v20
 
 ### ==========================================================================
 ### Section 2. High-level Configuration

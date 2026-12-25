@@ -148,7 +148,7 @@ def require_rejection(output: list[str], label: str) -> None:
     if output[-1] != "bestmove (none)":
         raise AssertionError(f"{label} was not rejected: {output}")
     if not any(
-        "compatible Legacy Atomic V1 or AtomicNNUEV2" in line
+        "compatible Legacy Atomic V1, AtomicNNUEV2 or Atomic SFNNv20" in line
         for line in output
     ):
         raise AssertionError(f"{label} omitted the dual-backend error: {output}")

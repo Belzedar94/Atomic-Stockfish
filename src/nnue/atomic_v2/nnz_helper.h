@@ -26,7 +26,7 @@ template<usize Dimensions>
 struct NNZInfo {
 #if defined(USE_AVX512)
     unsigned count = 0;
-    u16      nnz[Dimensions / 4]{};
+    alignas(64) u16 nnz[Dimensions / 4];
 
     #ifdef USE_AVX512ICL
     alignas(64) static constexpr auto Indices = []() {
@@ -111,6 +111,21 @@ struct NNZInfo {
 
     #if defined(VECTOR)
         void record2(SIMD::vec_t first, SIMD::vec_t second) {
+        #if defined(USE_AVX2)
+            // Bytes are at most 127, so a group is non-zero when it is positive.
+            const auto mask = [](__m256i v) {
+                return unsigned(_mm256_movemask_ps(
+                  _mm256_castsi256_ps(_mm256_cmpgt_epi32(v, _mm256_setzero_si256()))));
+            };
+            *out++ = u8(mask(first));
+            *out++ = u8(mask(second));
+        #elif defined(USE_SSE2)
+            const auto mask = [](__m128i v) {
+                return unsigned(
+                  _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(v, _mm_setzero_si128()))));
+            };
+            *out++ = u8(mask(first) | mask(second) << 4);
+        #else
             constexpr usize VectorBytes = sizeof(SIMD::vec_t);
             constexpr usize Groups      = VectorBytes * 2 / 4;
             constexpr usize MaskBytes   = (Groups + 7) / 8;
@@ -130,6 +145,7 @@ struct NNZInfo {
 
             std::memcpy(out, mask.data(), mask.size());
             out += mask.size();
+        #endif
         }
     #endif
     };

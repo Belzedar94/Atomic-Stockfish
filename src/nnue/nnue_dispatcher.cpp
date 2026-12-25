@@ -11,7 +11,9 @@
 #include "nnue_dispatcher.h"
 
 #include <fstream>
+#include <istream>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <vector>
 
@@ -35,8 +37,8 @@ void report_incompatible(const std::function<void(std::string_view)>& onVerify,
         return;
 
     const std::string message =
-      "ERROR: Use NNUE is enabled, but a compatible Legacy Atomic V1 or AtomicNNUEV2 "
-      "network is not available.\n"
+      "ERROR: Use NNUE is enabled, but a compatible Legacy Atomic V1, AtomicNNUEV2 or Atomic "
+      "SFNNv20 network is not available.\n"
       "ERROR: The network file "
       + path.string()
       + " was not loaded successfully.\n"
@@ -64,6 +66,16 @@ std::vector<fs::path> requested_candidates(const fs::path& rootDirectory,
     return candidates;
 }
 
+// Reads a file already in memory without copying it.
+class MemoryStream: private std::streambuf, public std::istream {
+   public:
+    explicit MemoryStream(std::string_view file) :
+        std::istream(static_cast<std::streambuf*>(this)) {
+        char* const begin = const_cast<char*>(file.data());
+        setg(begin, begin, begin + file.size());
+    }
+};
+
 }  // namespace
 
 void AnyNetwork::activate_legacy() noexcept {
@@ -74,6 +86,9 @@ void AnyNetwork::activate_legacy() noexcept {
         break;
     case NetworkBackend::AtomicNNUEV2 :
         storage_.atomicV2.~Network();
+        break;
+    case NetworkBackend::AtomicSFNNv20 :
+        storage_.sfnnV20.~Network();
         break;
     }
     ::new (static_cast<void*>(&storage_.legacy)) LegacyAtomicV1::Network{};
@@ -89,9 +104,30 @@ void AnyNetwork::activate_v2() noexcept {
     case NetworkBackend::AtomicNNUEV2 :
         storage_.atomicV2.~Network();
         break;
+    case NetworkBackend::AtomicSFNNv20 :
+        storage_.sfnnV20.~Network();
+        break;
     }
     ::new (static_cast<void*>(&storage_.atomicV2)) AtomicV2::Network{};
     backend_ = NetworkBackend::AtomicNNUEV2;
+}
+
+void AnyNetwork::activate_sfnn_v20() noexcept {
+    switch (backend_)
+    {
+    case NetworkBackend::LegacyAtomicV1 :
+        storage_.legacy.~Network();
+        break;
+    case NetworkBackend::AtomicNNUEV2 :
+        storage_.atomicV2.~Network();
+        break;
+    case NetworkBackend::AtomicSFNNv20 :
+        storage_.sfnnV20.~Network();
+        break;
+    }
+    // Not value-initialized: load() writes every byte that is ever read.
+    ::new (static_cast<void*>(&storage_.sfnnV20)) SFNNv20::Network;
+    backend_ = NetworkBackend::AtomicSFNNv20;
 }
 
 bool AnyNetwork::load(const fs::path& rootDirectory,
@@ -107,6 +143,22 @@ bool AnyNetwork::load(const fs::path& rootDirectory,
     {
         for (const fs::path& candidate : requested_candidates(rootDirectory, evalfilePath))
         {
+            // The header alone tells these files apart, so nothing else is tried.
+            std::ifstream sfnnStream(candidate, std::ios::binary);
+            if (sfnnStream && SFNNv20::Network::probe(sfnnStream))
+            {
+                std::string description, error;
+                activate_sfnn_v20();
+                if (storage_.sfnnV20.load(sfnnStream, description, error))
+                {
+                    evalFile.current        = requested;
+                    evalFile.netDescription = std::move(description);
+                    return true;
+                }
+                sync_cout << "info string " << candidate.string() << ": " << error << sync_endl;
+                continue;
+            }
+
             activate_v2();
             std::ifstream v2Stream(candidate, std::ios::binary);
             if (v2Stream)
@@ -132,6 +184,21 @@ bool AnyNetwork::load(const fs::path& rootDirectory,
         }
     }
 
+    // A build may embed one of these files under the default name, as OpenBench
+    // does with the network of a test.
+    if (requested == EvalFile::defaultName && SFNNv20::Network::probe(Network::embedded_file()))
+    {
+        MemoryStream stream(Network::embedded_file());
+        std::string  description, error;
+        activate_sfnn_v20();
+        if (storage_.sfnnV20.load(stream, description, error))
+        {
+            evalFile.current        = requested;
+            evalFile.netDescription = std::move(description);
+            return true;
+        }
+    }
+
     activate_legacy();
     EvalFile candidateFile{std::nullopt, ""};
     storage_.legacy.load(rootDirectory, evalfilePath, candidateFile);
@@ -152,6 +219,18 @@ bool AnyNetwork::load_authenticated(std::istream&   stream,
     if (!stream.eof() && stream.fail())
         return false;
     const std::string bytes = std::move(captured).str();
+
+    std::istringstream sfnnStream(bytes, std::ios::binary);
+    if (SFNNv20::Network::probe(sfnnStream))
+    {
+        std::string description, error;
+        activate_sfnn_v20();
+        if (!storage_.sfnnV20.load(sfnnStream, description, error))
+            return false;
+        evalFile.current        = logicalPath;
+        evalFile.netDescription = std::move(description);
+        return true;
+    }
 
     activate_v2();
     std::istringstream v2Stream(bytes, std::ios::binary);
@@ -196,7 +275,9 @@ bool AnyNetwork::save(const EvalFile& evalFile, const std::optional<fs::path>& f
     std::ofstream  stream(actualFilename, std::ios::binary);
     bool           saved = false;
     if (stream)
-        saved = storage_.atomicV2.save(stream, evalFile.netDescription);
+        saved = backend_ == NetworkBackend::AtomicSFNNv20
+                ? storage_.sfnnV20.save(stream, evalFile.netDescription)
+                : storage_.atomicV2.save(stream, evalFile.netDescription);
     stream.flush();
     saved = saved && bool(stream);
 
@@ -216,6 +297,9 @@ usize AnyNetwork::get_content_hash() const {
         break;
     case NetworkBackend::AtomicNNUEV2 :
         hash_combine(hash, storage_.atomicV2.get_content_hash());
+        break;
+    case NetworkBackend::AtomicSFNNv20 :
+        hash_combine(hash, storage_.sfnnV20.get_content_hash());
         break;
     }
     return hash;
@@ -250,6 +334,18 @@ bool AnyNetwork::verify(const std::function<void(std::string_view)>& onVerify,
     {
         report_incompatible(onVerify, evalfilePath);
         return false;
+    }
+
+    if (backend_ == NetworkBackend::AtomicSFNNv20)
+    {
+        if (!storage_.sfnnV20.initialized())
+        {
+            report_incompatible(onVerify, evalfilePath);
+            return false;
+        }
+        if (onVerify)
+            onVerify("NNUE evaluation using Atomic SFNNv20 " + evalfilePath.string() + " "
+                     + storage_.sfnnV20.shape());
     }
 
     if (backend_ == NetworkBackend::AtomicNNUEV2 && onVerify)

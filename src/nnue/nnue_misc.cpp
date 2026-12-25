@@ -72,7 +72,7 @@ std::string trace(Position&                     pos,
        << "|            |   (PSQT)   |  (Layers)  |            |\n"
        << "+------------+------------+------------+------------+\n";
 
-    for (usize bucket = 0; bucket < LayerStacks; ++bucket)
+    for (usize bucket = 0; bucket < t.shownBuckets; ++bucket)
     {
         ss << "|  " << bucket << "        "  //
            << " |  ";

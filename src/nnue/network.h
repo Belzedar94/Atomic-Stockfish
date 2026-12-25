@@ -94,6 +94,9 @@ class Network {
     void load_external(const std::filesystem::path&, const std::filesystem::path&, EvalFile&);
     void load_internal(EvalFile&);
 
+    // The network file built into the binary, one byte or none without one.
+    static std::string_view embedded_file() noexcept;
+
    private:
     void initialize();
 
