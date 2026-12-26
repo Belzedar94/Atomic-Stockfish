@@ -281,8 +281,8 @@ bool Engine::verify_network() const {
     if (!network->verify(onVerifyNetwork, networkFile, file))
         return false;
 
-    UCIEngine::set_cp_unit(options["AtomicDB Eval Scale"]
-                           && network->backend() == NN::NetworkBackend::AtomicSFNNv20);
+    UCIEngine::set_cp_unit(network->backend() == NN::NetworkBackend::AtomicSFNNv20,
+                           options["AtomicDB Eval Scale"]);
 
     auto statuses = network.get_status_and_errors();
     for (usize i = 0; i < statuses.size(); ++i)

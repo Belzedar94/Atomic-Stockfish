@@ -45,13 +45,17 @@ class UCIEngine {
     void loop();
     bool execute(std::string_view command);
 
-    static int         to_cp(Value v, const Position& pos);
-    // The internal value printed as one pawn. An SFNNv20 network gives values about
-    // 1.4 times those of the Legacy Atomic V1 networks for the same position. AtomicDB
-    // compares evals of both with each other, so with the option "AtomicDB Eval Scale"
-    // its pawn is worth 1.4 times as much. Only what is printed changes.
-    static void set_cp_unit(bool atomicdbScale) {
-        cpUnit.store(atomicdbScale ? PawnValue * 7 / 5 : PawnValue, std::memory_order_relaxed);
+    static int to_cp(Value v, const Position& pos);
+    // The internal value printed as one pawn, or 0 to print 100 centipawns for a 50% win
+    // probability, as Stockfish does. The win rate model was fitted on an SFNNv20 network,
+    // so the Legacy Atomic V1 networks keep PawnValue. AtomicDB compares positions of
+    // different searches, so its workers ask for one number for every material count
+    // (option "AtomicDB Eval Scale"). Only what is printed changes.
+    static void set_cp_unit(bool sfnnv20, bool atomicdbScale) {
+        cpUnit.store(!sfnnv20        ? PawnValue
+                     : atomicdbScale ? PawnValue * 7 / 5
+                                     : 0,
+                     std::memory_order_relaxed);
     }
     static std::string format_score(const Score& s);
     // Compatibility wrappers. New protocol/binding code should include
