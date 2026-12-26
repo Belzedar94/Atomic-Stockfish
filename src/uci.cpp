@@ -568,8 +568,9 @@ WinRateParams win_rate_params(const Position& pos) {
     double m = std::clamp(material, 17, 78) / 58.0;
 
     // Return a = p_a(material) and b = p_b(material), see github.com/official-stockfish/WDL_model
-    constexpr double as[] = {-72.32565836, 185.93832038, -144.58862193, 416.44950446};
-    constexpr double bs[] = {83.86794042, -136.06112997, 69.98820887, 47.62901433};
+    // Atomic: 16,065 games at 40+0.4 of 628b92fa with atomic-a3e16ec61fc6, by Torom, December 2026.
+    constexpr double as[] = {-490.90947335, 1472.00503189, -1522.48476952, 967.72100275};
+    constexpr double bs[] = {-156.14231150, 422.60550426, -361.90882187, 190.18609669};
 
     double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
     double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
@@ -608,13 +609,15 @@ std::string UCIEngine::format_score(const Score& s) {
 // Turns a Value to an integer centipawn number,
 // without treatment of mate and similar special scores.
 int UCIEngine::to_cp(Value v, const Position& pos) {
-    // Both network families use Fairy-Stockfish's fixed pawn normalization,
-    // unless set_cp_unit() asks for AtomicDB's scale. The
-    // orthodox Stockfish WDL fit is neither calibrated nor meaningful here.
-    // Widen before multiplying so the diagnostic contribution table stays
-    // defined for every trace component, with the historical truncation.
-    (void) pos;
-    return int(i64(100) * int(v) / cpUnit.load(std::memory_order_relaxed));
+    // With a fixed unit (see set_cp_unit()), widen before multiplying so the diagnostic
+    // contribution table stays defined for every trace component.
+    if (const int unit = cpUnit.load(std::memory_order_relaxed))
+        return int(i64(100) * int(v) / unit);
+
+    // In general, the score can be defined via the WDL as
+    // (log(1/L - 1) - log(1/W - 1)) / (log(1/L - 1) + log(1/W - 1)).
+    // Based on our win_rate_model, this simply yields v / a.
+    return int(std::round(100.0 * int(v) / win_rate_params(pos).a));
 }
 
 std::string UCIEngine::wdl(Value v, const Position& pos) {
