@@ -1202,6 +1202,8 @@ class Generator {
         Search::TrainingSearchRequest request;
         request.mode      = Search::TrainingSearchMode::FixedDepth;
         request.depth     = params.randomMultiPvDepth;
+        // Without this, a run limited by nodes searches its random moves to the full depth.
+        request.nodes     = params.nodes;
         request.multiPV   = usize(params.randomMultiPv);
         const auto result = worker.training_search(position, request);
         if (result.lines.empty())

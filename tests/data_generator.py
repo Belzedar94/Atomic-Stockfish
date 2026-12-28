@@ -863,6 +863,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise AssertionError(f"generator did not run with exactly two threads:\n{multi_output}")
         assert_dataset(multi, 2)
 
+        # A run limited by nodes sets a depth nobody reaches. The search that picks
+        # the random moves has to obey the limit too, or it never ends.
+        by_nodes = root / "by-nodes.bin"
+        by_nodes_output = run_engine(
+            generator,
+            (
+                *setup_commands(net),
+                generation_command(
+                    by_nodes,
+                    depth=64,
+                    nodes=200,
+                    write_max_ply=8,
+                    random_move_min_ply=1,
+                    random_move_max_ply=2,
+                    random_move_count=2,
+                    random_multi_pv=4,
+                    random_multi_pv_diff=200,
+                ),
+                "quit",
+            ),
+            expect_success=True,
+            timeout=60,
+        )
+        if by_nodes_output.splitlines().count("INFO: generate_training_data finished.") != 1:
+            raise AssertionError(f"node-limited generator did not finish:\n{by_nodes_output}")
+        assert_dataset(by_nodes, 2)
+
         # Force the true Apery branch (random_multi_pv=0) and a scheduled
         # opponent reply. Two original flags at plies 0/1 make vector insertion
         # shift the latter to ply 2; four records make that extra move observable
