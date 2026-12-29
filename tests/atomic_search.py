@@ -385,6 +385,25 @@ def check_case(engine: UciProcess, test: SearchCase) -> None:
     print(f"PASS {test.name}: {score}, pv {' '.join(pv)}")
 
 
+def check_root_moves(engine: UciProcess) -> None:
+    """The four promotions with one capture are one root move: the pawn explodes."""
+    root = re.compile(r" multipv (\d+) .* pv (\S+)")
+    for limit, expected in (
+        ("", {"a7b8q", "a7a8q", "a7a8r", "a7a8b", "a7a8n", "e1d1", "e1d2", "e1e2", "e1f1", "e1f2"}),
+        (" searchmoves a7b8n a7b8r e1e2", {"a7b8q", "e1e2"}),
+    ):
+        engine.send("setoption name MultiPV value 20")
+        engine.ready()
+        engine.send("position fen 1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1")
+        engine.send("go depth 2" + limit)
+        output = engine.read_until(lambda line: line.startswith("bestmove "))
+        engine.send("setoption name MultiPV value 1")
+        lines = {m.group(1): m.group(2) for m in map(root.search, output) if m}
+        if len(lines) != len(expected) or set(lines.values()) != expected:
+            raise AssertionError(f"root moves{limit}: expected {sorted(expected)}, got {lines}")
+    print("PASS promotions with one capture are one root move")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -428,6 +447,7 @@ def main() -> int:
         with UciProcess(candidate, args.timeout, eval_file, args.expectations) as engine:
             for test in SEARCH_CASES:
                 check_case(engine, test)
+            check_root_moves(engine)
 
     print(f"Atomic search regressions passed: {len(SEARCH_CASES)}/{len(SEARCH_CASES)}")
     return 0

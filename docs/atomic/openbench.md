@@ -30,7 +30,7 @@ has SHA-256
 With that network, the deterministic bare `bench` contract is:
 
 ```text
-Bench: 741199
+Bench: 742838
 ```
 
 On the same source, the previous default `atomic-ft5-0p8B.nnue` (SHA-256

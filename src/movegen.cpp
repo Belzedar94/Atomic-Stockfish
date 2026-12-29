@@ -83,6 +83,9 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
 
 #endif
 
+// The pawn of a promotion with capture explodes, so all four choices lead to the
+// same position: the search only gets the queen, the lists of all legal moves
+// have the four.
 template<GenType Type, Direction D, bool Enemy>
 Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
 
@@ -91,7 +94,7 @@ Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
     if constexpr (Type == CAPTURES || all)
         *moveList++ = Move::make<PROMOTION>(to - D, to, QUEEN);
 
-    if constexpr ((Type == CAPTURES && Enemy) || (Type == QUIETS && !Enemy) || all)
+    if constexpr ((Type == QUIETS && !Enemy) || all)
     {
         *moveList++ = Move::make<PROMOTION>(to - D, to, ROOK);
         *moveList++ = Move::make<PROMOTION>(to - D, to, BISHOP);
