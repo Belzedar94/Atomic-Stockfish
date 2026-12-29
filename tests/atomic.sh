@@ -111,6 +111,11 @@ fi
 grep -Fxq 'readyok' <<<"$terminal_eval_output" \
     || fail "engine did not remain responsive after terminal eval"
 
+# `hashmates` lists the replies that the hash knows to be a mate. A new hash knows none.
+hashmates_output="$(printf 'position startpos\nhashmates\nisready\nquit\n' | "$ENGINE")"
+grep -Fxq 'hashmates' <<<"$hashmates_output" \
+    || fail "hashmates on an empty hash must list nothing"
+
 # Perft is a rules diagnostic and must not depend on evaluation. In particular,
 # the default Use NNUE=true mode and a network that failed to load must neither
 # reject the command nor turn a valid result into zero.

@@ -365,6 +365,29 @@ void Engine::save_network(const std::optional<std::filesystem::path>& file) {
 
 // utility functions
 
+// Prints "move:plies" for each legal move after which the hash table holds a
+// proven mate for the opponent. AtomicDB workers ask for it after a search.
+void Engine::hash_mates() const {
+    StateListPtr states(new std::deque<StateInfo>(1));
+    Position     p;
+    p.set(pos.fen(), options["UCI_Chess960"], &states->back());
+
+    std::stringstream ss;
+    ss << "hashmates";
+    for (const Move m : MoveList<LEGAL>(p))
+    {
+        StateInfo st;
+        p.do_move(m, st, nullptr);
+        const auto [hit, data, writer] = tt.probe(p.key());
+        p.undo_move(m);
+
+        if (hit && (data.bound & BOUND_LOWER) && data.value < VALUE_INFINITE && is_mate(data.value))
+            ss << " " << UCIEngine::move(m, options["UCI_Chess960"]) << ":"
+               << VALUE_MATE - data.value;
+    }
+    sync_cout << ss.str() << sync_endl;
+}
+
 void Engine::trace_eval() const {
     StateListPtr trace_states(new std::deque<StateInfo>(1));
     Position     p;

@@ -108,6 +108,8 @@ class Engine {
     // utility functions
 
     void trace_eval() const;
+    // Replies that the hash table already knows to be a mate, without a search.
+    void hash_mates() const;
     // Debug: incremental vs. from-scratch NNUE evaluation over random games.
     void nnue_check(std::istream& is) const;
 
