@@ -183,6 +183,10 @@ struct RootMove {
 
 using RootMoves = std::vector<RootMove>;
 
+// The moves of the root: the legal ones, or those of 'searchmoves', with every
+// position they lead to only once (see make_promotions).
+RootMoves root_moves(const Position& pos, const std::vector<std::string>& searchmoves = {});
+
 enum class TrainingSearchMode : u8 {
     Evaluate,
     Quiescence,

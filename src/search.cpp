@@ -471,6 +471,30 @@ bool is_shuffling(Move move, Stack* const ss, const Position& pos) {
 
 }  // namespace
 
+RootMoves Search::root_moves(const Position& pos, const std::vector<std::string>& searchmoves) {
+
+    RootMoves  moves;
+    const auto legalMoves = MoveList<LEGAL>(pos);
+
+    const auto add = [&](Move m) {
+        if (m.type_of() == PROMOTION && pos.capture(m))
+            m = Move::make<PROMOTION>(m.from_sq(), m.to_sq(), QUEEN);
+
+        if (std::find(moves.begin(), moves.end(), m) == moves.end())
+            moves.emplace_back(m);
+    };
+
+    for (const auto& uciMove : searchmoves)
+        if (const Move m = UCI::to_move(pos, uciMove); legalMoves.contains(m))
+            add(m);
+
+    if (moves.empty())
+        for (const Move m : legalMoves)
+            add(m);
+
+    return moves;
+}
+
 Search::Worker::Worker(SharedState&                    sharedState,
                        std::unique_ptr<ISearchManager> sm,
                        usize                           threadId,
@@ -666,9 +690,7 @@ Search::TrainingSearchResult Search::Worker::training_search(Position&          
 
     assert(request.mode == TrainingSearchMode::FixedDepth);
 
-    const auto legalMoves = MoveList<LEGAL>(pos);
-    for (Move move : legalMoves)
-        rootMoves.emplace_back(move);
+    rootMoves = root_moves(pos);
 
     if (rootMoves.empty())
     {
