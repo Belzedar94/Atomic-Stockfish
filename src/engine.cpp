@@ -379,9 +379,12 @@ void Engine::hash_mates() const {
         StateInfo st;
         p.do_move(m, st, nullptr);
         const auto [hit, data, writer] = tt.probe(p.key());
+        const int left                 = 100 - p.rule50_count();
         p.undo_move(m);
 
-        if (hit && (data.bound & BOUND_LOWER) && data.value < VALUE_INFINITE && is_mate(data.value))
+        // As value_from_tt(): a mate past the 50-move rule is not one.
+        if (hit && (data.bound & BOUND_LOWER) && data.value < VALUE_INFINITE && is_mate(data.value)
+            && VALUE_MATE - data.value <= left)
             ss << " " << UCIEngine::move(m, options["UCI_Chess960"]) << ":"
                << VALUE_MATE - data.value;
     }
