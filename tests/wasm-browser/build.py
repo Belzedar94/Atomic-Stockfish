@@ -43,15 +43,14 @@ NODE_BUILD = REPO_ROOT / "tests" / "wasm-engine" / "build.py"
 # release as the digest-pinned CI image used for the other WASM targets.
 REQUIRED_EMSCRIPTEN = "4.0.10"
 
-INITIAL_MEMORY = 536870912
-PTHREAD_POOL_SIZE = 4
+INITIAL_MEMORY = 1073741824
+PTHREAD_POOL_SIZE = 8
 STACK_SIZE = 8388608
 # The browser worker refuses Hash values that would not fit next to the network
-# and the search threads in the fixed, non-growable WASM memory. 256 MiB fits a
-# fresh engine but not after repeated Threads changes (heap fragmentation);
-# 192 MiB was the largest value that survived them, so 128 MiB keeps a margin.
+# and the search threads in the fixed, non-growable WASM memory: the default
+# network's file and its weights take some 400 MB while the engine loads it.
 MAX_HASH_MIB = 128
-MAX_NETWORK_BYTES = 134217728
+MAX_NETWORK_BYTES = 201326592
 
 ARTIFACT_NAMES = (
     "atomic-stockfish.mjs",
@@ -300,9 +299,9 @@ def build(out_dir: Path, compiler: str, debug: bool, allow_other_emscripten: boo
         ],
         "networkFileVersions": ["0x7AF32F20", "0xA70C0002"],
         "referenceNetwork": {
-            "name": "atomic-ft5-0p8B.nnue",
-            "bytes": 47721376,
-            "sha256": "c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807",
+            "name": "atomic-a3e16ec61fc6.nnue",
+            "bytes": 138078865,
+            "sha256": "a3e16ec61fc6ade217b5dbf015b664ef6bd0cbf333536d2fae31787a7a4d2d7e",
         },
         "artifacts": artifacts,
     }

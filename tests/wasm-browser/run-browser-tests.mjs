@@ -2,7 +2,7 @@
 //
 //   cd tests/wasm-browser && npm ci && npx playwright install chromium firefox
 //   node run-browser-tests.mjs --engine ../../build/wasm-browser \
-//        --net ../../src/atomic-ft5-0p8B.nnue [--net-sha256 <hex>] \
+//        --net ../../src/atomic-a3e16ec61fc6.nnue [--net-sha256 <hex>] \
 //        [--browsers chromium,firefox] [--only <substring of a case name>]
 //
 // Each case runs inside a real browser page (harness/tests.mjs) and drives the
@@ -32,7 +32,7 @@ function argument(name, fallback) {
 }
 
 const engineDir = path.resolve(argument('--engine', path.join(REPO, 'build', 'wasm-browser')));
-const netPath = path.resolve(argument('--net', path.join(REPO, 'src', 'atomic-ft5-0p8B.nnue')));
+const netPath = path.resolve(argument('--net', path.join(REPO, 'src', 'atomic-a3e16ec61fc6.nnue')));
 const fixtureDir = path.resolve(argument('--fixtures', path.join(REPO, 'build', 'wasm-browser-fixtures')));
 const reportPath = argument('--report', path.join(fixtureDir, 'browser-test-report.json'));
 const browsers = argument('--browsers', 'chromium,firefox').split(',');
