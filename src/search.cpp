@@ -41,6 +41,7 @@
 #include "movepick.h"
 #include "nnue/nnue_dispatcher.h"
 #include "position.h"
+#include "sure_tables.h"
 #include "syzygy/tbprobe.h"
 #include "thread.h"
 #include "timeman.h"
@@ -1480,6 +1481,35 @@ Value Search::Worker::search(
     {  // If a window-bound mismatch is the only reason cutoff failed, penalize the now-useless tte
         ttWriter.penalize(1);
     }
+
+    // Step 6a. Our own tables of endings
+    if (SureTables::on && !rootNode && !excludedMove)
+        if (const auto known = SureTables::probe(pos); known != SureTables::NOTHING)
+        {
+            ++tbHits;
+
+            const bool wins = known == SureTables::WHITE_WINS;
+            const bool up   = wins == (us == WHITE);  // a lower bound for the side to move
+            value           = !wins ? VALUE_DRAW : up ? VALUE_TB - ss->ply : -(VALUE_TB - ss->ply);
+            const Bound b   = up ? BOUND_LOWER : BOUND_UPPER;
+
+            if (up ? value >= beta : value <= alpha)
+            {
+                ttWriter.write(posKey, value_to_tt(value, ss->ply), ss->ttPv, b,
+                               std::min(MAX_PLY - 1, depth + 6), Move::none(), VALUE_NONE,
+                               active_tt().generation());
+
+                return value;
+            }
+
+            if (PvNode)
+            {
+                if (up)
+                    bestValue = value, alpha = std::max(alpha, bestValue);
+                else
+                    maxValue = value;
+            }
+        }
 
     // Step 6. Tablebases probe
     if (!rootNode && !excludedMove && tbConfig.cardinality)

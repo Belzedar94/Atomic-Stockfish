@@ -105,7 +105,7 @@ PGO_NETWORK_CHECK = \
 ### Source and object files
 SRCS = atomic_init.cpp attacks.cpp benchmark.cpp bitboard.cpp evaluate.cpp main.cpp \
 	misc.cpp movegen.cpp movepick.cpp position.cpp \
-	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp uci_move.cpp ucioption.cpp xboard.cpp tune.cpp syzygy/tbprobe.cpp \
+	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp uci_move.cpp ucioption.cpp xboard.cpp tune.cpp syzygy/tbprobe.cpp sure_tables.cpp \
 	api/atomic_notation.cpp api/atomic_outcome.cpp \
 	nnue/sfnn_v20/sfnn_v20_features.cpp nnue/sfnn_v20/sfnn_v20_network.cpp \
 	nnue/nnue_accumulator.cpp nnue/nnue_misc.cpp nnue/nnue_dispatcher.cpp nnue/network.cpp \
@@ -126,7 +126,7 @@ HEADERS = atomic_init.h atomic_version.h attacks.h benchmark.h bitboard.h evalua
 		nnue/sfnn_v20/features.h nnue/sfnn_v20/network.h \
 		nnue/layers/affine_transform.h nnue/layers/clipped_relu.h nnue/nnue_accumulator.h \
 		nnue/nnue_architecture.h nnue/nnue_common.h nnue/nnue_dispatcher.h nnue/nnue_feature_transformer.h nnue/simd.h \
-		position.h search.h syzygy/tbprobe.h thread.h thread_win32_osx.h timeman.h \
+		position.h search.h sure_tables.h syzygy/tbprobe.h thread.h thread_win32_osx.h timeman.h \
 		tt.h tune.h types.h uci.h uci_move.h ucioption.h xboard.h perft.h nnue/network.h engine.h score.h numa.h memory.h shm.h shm_linux.h
 
 OBJS = $(notdir $(SRCS:.cpp=.o))

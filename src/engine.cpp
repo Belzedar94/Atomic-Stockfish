@@ -40,6 +40,7 @@
 #include "position.h"
 #include "search.h"
 #include "shm.h"
+#include "sure_tables.h"
 #include "syzygy/tbprobe.h"
 #include "types.h"
 #include "uci.h"
@@ -134,6 +135,9 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
           Tablebases::init(o);
           return std::nullopt;
       }));
+
+    options.add(  //
+      "SureTables", Option("", [](const Option& o) { return SureTables::init(o); }));
 
     options.add("SyzygyProbeDepth", Option(1, 1, 100));
     options.add("Syzygy50MoveRule", Option(true));
