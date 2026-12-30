@@ -109,7 +109,7 @@ tests['initialization, download progress and SHA-256 verification'] = async (con
   assert(last.loaded === context.reference.bytes, `loaded ${last.loaded} bytes`);
   assert(last.total === context.reference.bytes, `total was ${last.total}`);
   assert(ready.network.sha256 === context.reference.sha256, 'ready reports another network');
-  assert(/Legacy Atomic V1/.test(ready.network.description ?? ''), 'unexpected network description');
+  assert(/Legacy Atomic V1|Atomic SFNNv20/.test(ready.network.description ?? ''), 'unexpected network description');
   assert(/^Atomic-Stockfish /.test(ready.engine), `engine id: ${ready.engine}`);
   const unexpected = client.messages.filter((m) => m.type === 'line' || m.type === 'error');
   assert(!unexpected.length, `initialization leaked output: ${JSON.stringify(unexpected[0])}`);
@@ -150,7 +150,7 @@ tests['malformed initialize requests are rejected'] = async (context) => {
   await expectInitError(context, { networkUrl: context.reference.url, expectedSha256: 'abc' }, 'invalid-request');
   await expectInitError(
     context,
-    { networkUrl: context.reference.url, expectedSha256: context.reference.sha256, threads: 5 },
+    { networkUrl: context.reference.url, expectedSha256: context.reference.sha256, threads: 9 },
     'invalid-request',
   );
   await expectInitError(
@@ -375,7 +375,7 @@ tests['rapid position/stop/go sequences and stale-output suppression'] = async (
 
 tests['Threads and Hash changes, and rejected setoption values'] = async (context) => {
   const { client } = await readyEngine(context, { threads: 1 });
-  for (const threads of [1, 4, 2, 4, 3]) {
+  for (const threads of [1, 8, 2, 8, 3]) {
     client.command(`setoption name Threads value ${threads}`);
     client.command('position startpos');
     const search = await client.search('go depth 7');
@@ -388,7 +388,7 @@ tests['Threads and Hash changes, and rejected setoption values'] = async (contex
   assert(/^bestmove [a-h]/.test(big.bestmove.line), 'the largest Hash failed');
 
   for (const bad of [
-    'setoption name Threads value 5',
+    'setoption name Threads value 9',
     `setoption name Hash value ${context.maxHashMiB + 1}`,
     'setoption name Hash value abc',
     'setoption name MultiPV value 0',

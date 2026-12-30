@@ -132,7 +132,7 @@ class AtomicEngine {
   }
 
   heapBytes() {
-    return 536870912; // fixed: INITIAL_MEMORY, no growth (manifest.json)
+    return 1073741824; // fixed: INITIAL_MEMORY, no growth (manifest.json)
   }
 }
 

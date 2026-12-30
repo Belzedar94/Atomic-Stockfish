@@ -72,8 +72,8 @@ Compile: `-std=c++17 -fno-exceptions -pthread -msimd128 -msse2 -msse3 -mssse3
 -DATOMIC_BROWSER_WORKER -O3 -flto -DNDEBUG`.
 
 Link: `-sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1
--sEXPORT_NAME=createAtomicStockfish -sPTHREAD_POOL_SIZE=4
--sPTHREAD_POOL_SIZE_STRICT=2 -sINITIAL_MEMORY=536870912 -sALLOW_MEMORY_GROWTH=0
+-sEXPORT_NAME=createAtomicStockfish -sPTHREAD_POOL_SIZE=8
+-sPTHREAD_POOL_SIZE_STRICT=2 -sINITIAL_MEMORY=1073741824 -sALLOW_MEMORY_GROWTH=0
 -sSTACK_SIZE=8388608 -sFORCE_FILESYSTEM=1 -sNO_EXIT_RUNTIME=1
 -sEXPORTED_FUNCTIONS=['_main','_atomic_uci','_malloc','_free']
 -sEXPORTED_RUNTIME_METHODS=['FS','ccall'] -sWASM_BIGINT=1 -sASSERTIONS=0`.
@@ -94,7 +94,7 @@ Differences from the Node build, all deliberate:
   `main()` and the linker drops the whole engine with it.
 - `-sPTHREAD_POOL_SIZE_STRICT=2`: a thread beyond the pool fails at once
   instead of waiting forever for a worker that the busy engine thread could
-  never start. The worker never asks for more than the pool (Threads <= 4).
+  never start. The worker never asks for more than the pool (Threads <= 8).
 
 ## Hosting
 
@@ -155,7 +155,7 @@ contract in the specification; an adapter may ignore them.
 
 ### initialize
 
-Sent once per worker. It validates the request (`threads` 1-4, default 1;
+Sent once per worker. It validates the request (`threads` 1-8, default 1;
 `hashMiB` 1-128, default 16; `multiPv` 1-256, default 1), checks the
 environment, then in parallel imports the engine runtime and downloads the
 network. Internally it runs
@@ -197,7 +197,7 @@ prints it.
 - `quit` disposes of the worker.
 - `setoption` is checked before it reaches the engine: `EvalFile` cannot be
   changed (start a new worker for another network), spin options need an
-  integer inside the engine's range, `Threads` at most 4, `Hash` at most 128.
+  integer inside the engine's range, `Threads` at most 8, `Hash` at most 128.
   A rejected line answers `error` with `code: 'invalid-command'` and
   `fatal: false`; the engine never sees it.
 
@@ -223,7 +223,7 @@ afterwards as well; it is harmless and also covers a worker that hung.
 | `invalid-request` | yes for initialize | malformed request or initialize parameter |
 | `network-download` | yes | fetch failed or HTTP error (e.g. 404) |
 | `network-sha256` | yes | the downloaded bytes do not have `expectedSha256` |
-| `network-invalid` | yes | empty, or larger than 128 MiB |
+| `network-invalid` | yes | empty, or larger than 192 MiB |
 | `network-incompatible` | yes | the hash matched but the engine cannot use the file (corrupt, truncated, unknown format) |
 | `engine-abort` | yes | the WebAssembly runtime aborted (e.g. out of memory) |
 | `engine-timeout` | yes | an internal command got no answer |
@@ -248,12 +248,11 @@ Nothing is downloaded before `initialize`: creating the worker fetches only
 6. deletes the file. After that the network exists once, inside WASM memory,
    and the worker holds no JavaScript copy.
 
-The reference network is `atomic-ft5-0p8B.nnue`, the engine's default until
-December 2026; the current default is 138 MB and has not been tried here
-(47,721,376 bytes, SHA-256
-`c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807`).
-Legacy Atomic V1 (`0x7AF32F20`) and AtomicNNUEV2 (`0xA70C0002`) networks are
-accepted. Serve the network with long-lived cache
+The reference network is the engine's default, `atomic-a3e16ec61fc6.nnue`
+(138,078,865 bytes, SHA-256
+`a3e16ec61fc6ade217b5dbf015b664ef6bd0cbf333536d2fae31787a7a4d2d7e`). Legacy
+Atomic V1 (`0x7AF32F20`) and AtomicNNUEV2 (`0xA70C0002`) networks are accepted
+too. Serve the network with long-lived cache
 headers; the worker does not cache it itself.
 
 ## Position and search lifecycle
@@ -364,16 +363,15 @@ The engine is not lightweight. What a user pays when they enable it:
 | | |
 |---|---|
 | Engine download | 722 kB (255 kB gzip, 201 kB brotli): worker script, runtime and WASM |
-| Network download | 47.7 MB (`atomic-ft5-0p8B.nnue`); 26.5 MB with gzip, 22.6 MB with brotli if the server compresses it |
-| WASM memory | 512 MiB shared memory reserved up front, fixed (no growth); the network, the hash, four 8 MiB thread stacks and the per-thread search data live in it |
-| Workers | 1 engine worker + 4 pthread workers, all started on `initialize` |
+| Network download | 138 MB (`atomic-a3e16ec61fc6.nnue`); 97 MB with gzip if the server compresses it |
+| WASM memory | 1 GiB shared memory reserved up front, fixed (no growth); the network, the hash, eight 8 MiB thread stacks and the per-thread search data live in it |
+| Workers | 1 engine worker + 8 pthread workers, all started on `initialize` |
 | Main thread | nothing runs on it; the board only exchanges messages |
 
 Physical memory grows with what is touched: the measured peak of the whole
 browser process tree during the benchmark is in the benchmark report. Hash is
-limited to 128 MiB: 256 MiB fits a fresh engine but failed with an
-out-of-memory abort after several `Threads` changes; 192 MiB was the largest
-value that survived them.
+limited to 128 MiB, which survives repeated `Threads` changes next to the
+default network.
 
 ## Tests
 
@@ -382,7 +380,7 @@ cd tests/wasm-browser
 npm ci
 npx playwright install chromium firefox
 python3 -m pip install -r requirements.txt
-node run-browser-tests.mjs --engine ../../build/wasm-browser --net <atomic-ft5-0p8B.nnue>
+node run-browser-tests.mjs --engine ../../build/wasm-browser --net <atomic-a3e16ec61fc6.nnue>
 ```
 
 CI runs the same suite with the synthetic Legacy Atomic V1 network
@@ -396,7 +394,7 @@ networks; `uci`, `isready`, `xboard`; `position startpos` and
 `position fen`; Atomic and Atomic960 positions; `go depth`, `go movetime`,
 `go infinite` with `isready` during the search and `stop`; MultiPV 1-5; 40
 rapid position/stop/go/setoption changes with stale-output and ordering
-checks; Threads 1/4/2/4/3, the largest Hash, and rejected `setoption` values;
+checks; Threads 1/8/2/8/3, the largest Hash, and rejected `setoption` values;
 eight Atomic and Atomic960 perft vectors; commands before `ready`; four
 initialize/dispose cycles (disposing during an infinite search) with a memory
 growth check in Chromium; and that no worker survives. Every principal
