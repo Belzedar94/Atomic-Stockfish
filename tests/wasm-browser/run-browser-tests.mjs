@@ -24,7 +24,7 @@ import { startServer } from './serve.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
-const REFERENCE_SHA256 = 'c8e590d82efc3d29dfeba37323efd5fb094744e3561a07d58d9780c5c05db807';
+const REFERENCE_SHA256 = 'a3e16ec61fc6ade217b5dbf015b664ef6bd0cbf333536d2fae31787a7a4d2d7e';
 
 function argument(name, fallback) {
   const index = process.argv.indexOf(name);
